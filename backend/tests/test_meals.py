@@ -1,0 +1,52 @@
+import pytest
+
+from app.meals import matches
+
+
+def match(query, dish, restaurant="Green Leaf", cuisine="South Indian"):
+    return matches(query, dish, restaurant, cuisine)
+
+
+@pytest.mark.parametrize(
+    "dish",
+    ["Gulab Jamun", "Rasmalai", "Fruit Custard", "Chocolate Brownie", "Peanut Chikki (Large)"],
+)
+def test_desserts(dish):
+    for word in ("dessert", "desserts", "Sweet", "sweets"):
+        assert match(word, dish)
+    assert not match("lunch", dish)
+    assert not match("dinner", dish)
+    assert not match("breakfast", dish)
+
+
+@pytest.mark.parametrize(
+    "dish",
+    ["Masala Dosa", "Mysore Masala Dosa (Combo)", "Idli Sambar", "Medu Vada", "Rava Upma",
+     "Aloo Paratha (Special)", "Chole Bhature"],
+)
+def test_breakfast(dish):
+    assert match("breakfast", dish)
+
+
+def test_lunch_and_dinner_are_anything_but_dessert():
+    assert match("lunch", "Paneer Biryani")
+    assert match("dinner", "Masala Dosa")
+    assert not match("breakfast", "Paneer Biryani")
+    assert not match("dessert", "Paneer Biryani")
+
+
+def test_plain_words_search_dish_restaurant_and_cuisine():
+    assert match("Paneer Biryani", "Paneer Biryani (Large)")
+    assert match("green leaf", "Rasmalai")
+    assert match("south indian", "Rasmalai")
+    assert not match("biryani", "Rasmalai")
+
+
+def test_meal_word_with_other_words():
+    assert match("south indian breakfast", "Idli Sambar")
+    assert not match("chinese breakfast", "Idli Sambar")
+    assert match("south indian dessert", "Rasmalai")
+
+
+def test_empty_query_matches_everything():
+    assert match("", "Rasmalai")
