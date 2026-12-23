@@ -97,7 +97,7 @@ def test_a_dish_mention_is_not_an_allergy(text):
         ("I am non-vegetarian", "nonveg"),
         ("I am vegetarian, my friend is non-veg", "veg"),
         ("vegetarian, jain", "jain"),
-        ("veg biryani", None),
+        ("veg biryani", "veg"),
         ("egg fried rice please", None),
         ("I am not vegetarian", None),
         ("I'm not a vegetarian", None),
@@ -121,7 +121,7 @@ def test_diet(text, diet):
         ("Rs 300", 300, None),
         ("300 rupees", 300, None),
         ("under 2,000", 2000, None),
-        ("under 1.5k", None, None),
+        ("under 1.5k", 1500, None),
         ("within 30 minutes", None, 30),
         ("under 45 mins", None, 45),
         ("in 20 min", None, 20),
@@ -129,7 +129,7 @@ def test_diet(text, diet):
         ("within 30 to 40 minutes", None, 40),
         ("under 300 in 30 minutes", 300, 30),
         ("₹300 30 mins", 300, 30),
-        ("within 1 hour", None, None),
+        ("within 1 hour", None, 60),
         ("under 5 km", None, None),
         ("order 10 paneer biryanis", None, None),
         ("under 500, actually under 300", 300, None),
@@ -152,7 +152,129 @@ def test_yes(text):
 @pytest.mark.parametrize(
     "text",
     ["yes but make it two", "no", "", "yesterday", "don't place it", "ok", "yes no",
-     "yes?", "place it?", "yes? no"],
+     "yes?", "place it?", "yes? no", "yes？"],
 )
 def test_not_yes(text):
     assert not is_yes(text)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("I cannot tolerate dairy", {"dairy"}),
+        ("I don't take milk", {"dairy"}),
+        ("never give me peanuts", {"peanut"}),
+        ("please don't include nuts", {"peanut", "tree_nut"}),
+        ("leave out the nuts", {"peanut", "tree_nut"}),
+        ("stay away from nuts", {"peanut", "tree_nut"}),
+        ("peanuts are a no", {"peanut"}),
+        ("no, peanuts are not ok", {"peanut"}),
+        ("bina peanut ke", {"peanut"}),
+        ("peanuts nahi chahiye", {"peanut"}),
+        ("sensitive to gluten", {"gluten"}),
+        ("peanuts make me sick", {"peanut"}),
+        ("nutfree", {"peanut", "tree_nut"}),
+        ("glutenfree pasta", {"gluten"}),
+        ("dairyfree", {"dairy"}),
+        ("egg-less cake", {"egg"}),
+        ("nut-less", {"peanut", "tree_nut"}),
+        ("no seafood", {"shellfish"}),
+        ("no paneer, cheese or curd", {"dairy"}),
+        ("no ghee, butter, cream or buttermilk", {"dairy"}),
+        ("no maida", {"gluten"}),
+        ("no tofu or soybeans", {"soy"}),
+        ("no soybean", {"soy"}),
+        ("no kaju, badam or pista", {"tree_nut"}),
+        ("no pecans or dry fruits", {"tree_nut"}),
+        ("no dry fruit", {"tree_nut"}),
+        ("mungfali nahi", {"peanut"}),
+        ("bina moongphali", {"peanut"}),
+        ("I am celiac", {"gluten"}),
+        ("coeliac friendly lunch", {"gluten"}),
+    ],
+)
+def test_wider_allergy_wording(text, expected):
+    assert allergens(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["paneer butter masala", "a plain paneer butter masala please", "free delivery on peanut chikki",
+     "no more than 300 for a paneer roll", "not more than 300 for the peanut chikki"],
+)
+def test_wider_wording_blocks_nothing(text):
+    assert allergens(text) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "text, unclear",
+    [
+        ("allergic to penuts", True),
+        ("I am allergic to sesame", True),
+        ("I have an allery", True),
+        ("I'm lactose intolerant", False),
+        ("nut allergy", False),
+        ("no peanuts", False),
+        ("something nice", False),
+    ],
+)
+def test_unclear_allergy(text, unclear):
+    assert read_constraints(text).unclear_allergy is unclear
+
+
+@pytest.mark.parametrize(
+    "text, diet",
+    [
+        ("no non-veg", "veg"),
+        ("I don't eat non-veg", "veg"),
+        ("no peanuts, non veg is fine", "nonveg"),
+        ("veggies please", "veg"),
+        ("veggie burger", "veg"),
+        ("shakahari khana", "veg"),
+        ("we are vegetarians", "veg"),
+        ("no meat", "veg"),
+        ("I'm vegan", "veg"),
+    ],
+)
+def test_wider_diet_wording(text, diet):
+    assert read_constraints(text).diet == diet
+
+
+def test_vegan_also_rules_out_dairy_and_egg():
+    assert allergens("I'm vegan") == {"dairy", "egg"}
+
+
+@pytest.mark.parametrize(
+    "text, total, eta",
+    [
+        ("300 max", 300, None),
+        ("not more than 300", 300, None),
+        ("not above 300", 300, None),
+        ("cheaper than 300", 300, None),
+        ("limit 300", 300, None),
+        ("i only have 300", 300, None),
+        ("budget is around 300", 300, None),
+        ("under 2k", 2000, None),
+        ("300 se kam", 300, None),
+        ("300 ke andar", 300, None),
+        ("300 tak", 300, None),
+        ("more than 300", None, None),
+        ("more than Rs 300", None, None),
+        ("minimum 300", None, None),
+        ("in half an hour", None, 30),
+        ("in an hour", None, 60),
+        ("within 2 hours", None, 120),
+        ("30 to 45 min", None, 45),
+        ("deliver within 30", None, 30),
+        ("it should arrive under 45", None, 45),
+        ("delivered under 300", 300, None),
+        ("deliver under 100 rupees", 100, None),
+        ("within 30", 30, None),
+        ("under 300 delivered in 30 minutes", 300, 30),
+        ("max 20 items", None, None),
+        ("4 stars under 300", 300, None),
+    ],
+)
+def test_wider_money_and_time(text, total, eta):
+    found = read_constraints(text)
+    assert (found.max_total, found.max_eta) == (total, eta)

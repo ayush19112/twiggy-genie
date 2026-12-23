@@ -50,3 +50,18 @@ def test_meal_word_with_other_words():
 
 def test_empty_query_matches_everything():
     assert match("", "Rasmalai")
+
+
+@pytest.mark.parametrize(
+    "query, dish, cuisine",
+    [
+        ("biryanis", "Paneer Biryani", "North Indian"),
+        ("chinese food", "Veg Manchurian", "Chinese"),
+        ("something sweet", "Rasmalai", "North Indian"),
+        ("light lunch", "Quinoa Salad", "Healthy"),
+        ("a biryani!", "Paneer Biryani", "North Indian"),
+        ("the dosas.", "Masala Dosa", "South Indian"),
+    ],
+)
+def test_punctuation_plurals_and_filler_words(query, dish, cuisine):
+    assert match(query, dish, cuisine=cuisine)
