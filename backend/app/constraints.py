@@ -161,5 +161,7 @@ _YES = {
 
 def is_yes(text: str) -> bool:
     """Only a whole message that is a plain yes; anything longer is not."""
+    if "?" in text:  # "yes?" asks, it does not confirm
+        return False
     words = re.sub(r"[^\w\s]", "", text.lower()).split()
     return " ".join(words) in _YES

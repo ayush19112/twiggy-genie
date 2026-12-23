@@ -151,7 +151,8 @@ def test_yes(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["yes but make it two", "no", "", "yesterday", "don't place it", "ok", "yes no"],
+    ["yes but make it two", "no", "", "yesterday", "don't place it", "ok", "yes no",
+     "yes?", "place it?", "yes? no"],
 )
 def test_not_yes(text):
     assert not is_yes(text)
