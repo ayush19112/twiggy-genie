@@ -278,3 +278,60 @@ def test_vegan_also_rules_out_dairy_and_egg():
 def test_wider_money_and_time(text, total, eta):
     found = read_constraints(text)
     assert (found.max_total, found.max_eta) == (total, eta)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("I'm allergic. Peanuts and eggs.", {"peanut", "egg"}),
+        ("Any allergies? Peanuts.", {"peanut"}),
+        ("I am allergic to e.g. peanuts", {"peanut"}),
+        ("no, peanuts", {"peanut"}),
+        ("no,peanuts", {"peanut"}),
+        ("no, peanuts and eggs please", {"peanut", "egg"}),
+        ("no yogurt", {"dairy"}),
+        ("no yoghurt", {"dairy"}),
+        ("doodh nahi", {"dairy"}),
+        ("no peanutbutter", {"peanut", "dairy"}),
+        ("no anda", {"egg"}),
+        ("no jhinga", {"shellfish"}),
+    ],
+)
+def test_allergy_across_clauses_and_more_words(text, expected):
+    assert allergens(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["allergic to penuts and dairy", "allergic to peanuts and sesame"]
+)
+def test_a_partly_understood_list_is_unclear(text):
+    assert read_constraints(text).unclear_allergy
+
+
+@pytest.mark.parametrize(
+    "text, total, eta",
+    [
+        ("deliver within 45, under 200", 200, 45),
+        ("deliver something under 100", 100, None),
+        ("delivery under 100", 100, None),
+        ("I have 2 kids", None, None),
+        ("I have 300", 300, None),
+        ("i only have 2k", 2000, None),
+        ("nothing above 300", 300, None),
+        ("don't go over 300", 300, None),
+    ],
+)
+def test_bare_numbers_and_more_caps(text, total, eta):
+    found = read_constraints(text)
+    assert (found.max_total, found.max_eta) == (total, eta)
+
+
+def test_not_eating_meat_is_veg():
+    assert read_constraints("I don't eat meat").diet == "veg"
+
+
+@pytest.mark.parametrize(
+    "text", ["yes \U0001F44E", "yes \u274c", "yes \u2753", "yes\u061f"]
+)
+def test_other_symbols_are_not_yes(text):
+    assert not is_yes(text)

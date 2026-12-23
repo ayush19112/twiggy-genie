@@ -24,11 +24,11 @@ _FOODS = {
     "peanut": r"(?:pea|ground)[\s-]?nuts?|mungfali|moong ?phali",
     "tree_nut": r"tree[\s-]?nuts?|(?:cashew|walnut|hazelnut)(?:[\s-]?nut)?s?"
     r"|(?:almond|pistachio|pecan)s?|kaju|badam|pista|dry[\s-]?fruits?",
-    "dairy": r"dairy|milk|lactose|paneer|cheese|curd|ghee|butter|cream|butter[\s-]?milk",
+    "dairy": r"dairy|milk|lactose|paneer|cheese|curd|ghee|butter|cream|butter[\s-]?milk|yogh?urt|doodh",
     "gluten": r"gluten|wheat|maida",
-    "shellfish": r"shell[\s-]?fish|sea[\s-]?food|prawns?|shrimps?|crabs?|lobsters?",
+    "shellfish": r"shell[\s-]?fish|sea[\s-]?food|prawns?|shrimps?|crabs?|lobsters?|jhinga",
     "soy": r"soya?|soya?[\s-]?beans?|tofu",
-    "egg": r"eggs?",
+    "egg": r"eggs?|anda",
 }
 _BARE_NUT = r"nuts?"  # means both peanut and tree nut
 _ANY_FOOD = "|".join(_FOODS.values()) + "|" + _BARE_NUT
@@ -57,6 +57,21 @@ def _named(clause: str) -> set[str]:
     return found
 
 
+def _only_foods(text: str) -> bool:
+    """True if there is nothing here but food names and the words that join them."""
+    joins = r"\b(?:and|or|please)\b|[\s,&/]"
+    return not re.sub(rf"\b(?:{_ANY_FOOD})\b|{joins}", "", text)
+
+
+def _partly_understood(text: str) -> bool:
+    """True if a list after "allergic to" has an item we do not know."""
+    for rest in re.findall(r"\b(?:all?ergic|intolerant) to\b([^.;!?\n]*)", text):
+        for item in re.split(r"[,&/]|\band\b|\bor\b", rest):
+            if item.strip() and not _named(item):
+                return True
+    return False
+
+
 def _allergens(text: str) -> set[str]:
     # "nutfree", "egg-less", "gluten free", "non-dairy" all become "no <food>".
     text = re.sub(rf"\b({_ANY_FOOD})[\s-]*(?:free|less)\b", r"no \1", text)
@@ -64,10 +79,19 @@ def _allergens(text: str) -> set[str]:
     text = re.sub(r"\b(?:no|not) (?:more than|above|over)\b", " ", text)  # about money
 
     found = set()
+    allergy_without_food = False
     for clause in re.split(r"[.;!?\n]|\bbut\b", text):
-        clause = re.sub(r"^\s*no\s*,", "", clause)  # "no, the other one" is only an answer
+        # "no, the other one" is only an answer, but "no, peanuts" rules peanuts out.
+        answer = re.match(r"\s*no\s*,", clause)
+        if answer and not _only_foods(clause[answer.end() :]):
+            clause = clause[answer.end() :]
         if re.search(_NEGATIVE, clause):
             found |= _named(clause)
+        if re.search(_ALLERGY_WORD, clause) and not _named(clause):
+            allergy_without_food = True
+    # "I'm allergic. Peanuts.": the food is in another clause, so block every one named.
+    if allergy_without_food:
+        found |= _named(text)
     if re.search(r"\bc(?:o)?eliac\b", text):
         found.add("gluten")
     if re.search(r"\bvegan\b", text):
@@ -80,7 +104,8 @@ def _allergens(text: str) -> set[str]:
 _NONVEG = r"\bnon[\s-]*veg(?:etarian|gie)?s?\b"
 _DIET_WORDS = {
     "jain": r"\bjain\b",
-    "veg": r"\b(?:veg|vegetarians?|veggies?|shakahari|vegan)\b|\bno meat\b",
+    "veg": r"\b(?:veg|vegetarians?|veggies?|shakahari|vegan)\b"
+    r"|\b(?:no|don'?t eat|do not eat) meat\b",
     "eggetarian": r"\beggetarian\b",
 }
 _NOT_BEFORE = r"\b(?:not|isn't)\s+(?:(?:a|an|pure|strictly|only)\s+)?$"
@@ -122,9 +147,11 @@ _AMOUNT = r"(\d+(?:,\d+)*(?:\.\d+)?)(\s*k\b)?"  # "300", "2,000", "1.5k"
 _MONEY = (
     # "under 300", "budget is around Rs 300"
     r"\b(?:under|below|within|less than|cheaper than|not more than|no more than"
-    r"|not above|not over|at most|up ?to|max(?:imum)?(?: of)?|i (?:only )?have(?: only)?"
-    r"|only have|(?:budget|limit)(?: is)?(?: of| around)?)"
+    r"|not above|not over|at most|up ?to|max(?:imum)?(?: of)?|(?:budget|limit)(?: is)?(?: of| around)?)"
     r"\s*:?\s*(?:₹|rs\.?|inr)?\s*" + _AMOUNT,
+    # "i have 300": two digits or "2k", so "I have 2 kids" sets no cap
+    r"\b(?:i (?:only )?have|only have)(?: only)?\s*(?:₹|rs\.?|inr)?\s*"
+    r"(?=\d\d|\d,|\d(?:\.\d+)?\s*k\b)" + _AMOUNT,
     # "₹300", "Rs 300"
     r"(?:₹|\brs\b\.?|\binr\b)\s*" + _AMOUNT,
     # "300 rupees", "300 max", "300 se kam"
@@ -146,12 +173,16 @@ def _time_and_money(text: str) -> tuple[int | None, int | None]:
             times.append(int(number * minutes))
         text = re.sub(pattern, " ", text)
 
-    # With no time given, "deliver within 30" means minutes. No delivery takes over
-    # two hours, so "delivered under 300" is still money.
+    # With no time given, "deliver within 30" means minutes. From 100 up it is money,
+    # so "delivery under 100" is a price cap.
+    def take_minutes(match):
+        if int(match.group(1)) >= 100:
+            return match.group()  # left in place, to be read as money
+        times.append(int(match.group(1)))
+        return " "
+
     if not times and re.search(_DELIVERY_WORD, text):
-        times = [int(n) for n in re.findall(_BARE_TIME, text) if int(n) <= 120]
-        if times:
-            text = re.sub(_BARE_TIME, " ", text)
+        text = re.sub(_BARE_TIME, take_minutes, text)
 
     for pattern in _NOT_MONEY:
         text = re.sub(pattern, " ", text)
@@ -164,6 +195,9 @@ def _time_and_money(text: str) -> tuple[int | None, int | None]:
 
 def read_constraints(text: str) -> Found:
     text = text.lower().replace("’", "'")  # phones type a curly apostrophe
+    text = text.replace("peanutbutter", "peanut butter")
+    # "nothing above 300" and "don't go over 300" are caps.
+    text = re.sub(r"\b(?:nothing|don'?t go|do not go) (?:above|over)\b", "not above", text)
     max_total, max_eta = _time_and_money(text)
     allergens = _allergens(text)
     return Found(
@@ -171,7 +205,8 @@ def read_constraints(text: str) -> Found:
         max_eta=max_eta,
         allergens=frozenset(allergens),
         diet=_diet(text),
-        unclear_allergy=bool(re.search(_ALLERGY_WORD, text)) and not allergens,
+        unclear_allergy=_partly_understood(text)
+        or (bool(re.search(_ALLERGY_WORD, text)) and not allergens),
     )
 
 
@@ -185,7 +220,6 @@ _YES = {
 
 def is_yes(text: str) -> bool:
     """Only a whole message that is a plain yes; anything longer is not."""
-    if "?" in text or "？" in text:  # "yes?" asks, it does not confirm
-        return False
-    words = re.sub(r"[^\w\s]", "", text.lower()).split()
+    # Only . , ! are dropped, so "yes?" or a thumbs-down after "yes" is not a yes.
+    words = re.sub(r"[.,!]", " ", text.lower()).split()
     return " ".join(words) in _YES
