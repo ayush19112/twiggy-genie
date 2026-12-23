@@ -63,11 +63,18 @@ def _only_foods(text: str) -> bool:
     return not re.sub(rf"\b(?:{_ANY_FOOD})\b|{joins}", "", text)
 
 
+# Words that can follow a list of foods without being one.
+_NOT_A_FOOD = {"please", "pls", "thanks", "ok", "only", "so", "also"}
+
+
 def _partly_understood(text: str) -> bool:
     """True if a list after "allergic to" has an item we do not know."""
     for rest in re.findall(r"\b(?:all?ergic|intolerant) to\b([^.;!?\n]*)", text):
         for item in re.split(r"[,&/]|\band\b|\bor\b", rest):
-            if item.strip() and not _named(item):
+            words = set(re.findall(r"\w+", item))
+            if words <= _NOT_A_FOOD or re.search(r"\d", item):  # an empty item too
+                continue
+            if not _named(item):
                 return True
     return False
 

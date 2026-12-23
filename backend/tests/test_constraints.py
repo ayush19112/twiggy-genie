@@ -335,3 +335,16 @@ def test_not_eating_meat_is_veg():
 )
 def test_other_symbols_are_not_yes(text):
     assert not is_yes(text)
+
+
+@pytest.mark.parametrize(
+    "text, unclear",
+    [
+        ("I am allergic to soy, under 300", False),
+        ("allergic to peanuts, please", False),
+        ("allergic to penuts and dairy", True),
+        ("allergic to peanuts and sesame", True),
+    ],
+)
+def test_filler_and_numbers_are_not_unknown_foods(text, unclear):
+    assert read_constraints(text).unclear_allergy is unclear
