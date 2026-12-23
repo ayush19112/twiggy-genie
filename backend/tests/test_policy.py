@@ -96,3 +96,11 @@ def test_tighten_replaces_given_caps_and_keeps_others():
 def test_tighten_rejects_unknown_values(bad):
     with pytest.raises(ValueError):
         tighten(rules(), **bad)
+
+
+def test_restrictions_copy_the_allergens_passed_in():
+    passed = {"dairy"}
+    r = Restrictions("veg", passed, None, None)
+    passed.add("fish")
+    assert r.allergens == frozenset({"dairy"})
+    assert isinstance(r.allergens, frozenset)

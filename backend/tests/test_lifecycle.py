@@ -46,3 +46,9 @@ def test_durations_can_be_changed():
 )
 def test_can_cancel(status, allowed):
     assert can_cancel(status) == allowed
+
+
+@pytest.mark.parametrize("durations", [(120, 60, 120), (120, 60, 120, 180, 60)])
+def test_wrong_number_of_durations_is_rejected(durations):
+    with pytest.raises(ValueError):
+        status_at(PLACED_AT, PLACED_AT, durations=durations)

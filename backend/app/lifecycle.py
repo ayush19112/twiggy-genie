@@ -11,11 +11,13 @@ def status_at(
     durations: tuple[int, int, int, int] = (120, 60, 120, 180),
 ) -> str:
     """Order status computed from timestamps; nothing has to run in the background."""
+    # list() checks the whole pairing now, so a wrong-length durations always raises ValueError.
+    stages = list(zip(STAGES, durations, strict=True))
     if cancelled_at is not None:
         return "CANCELLED"
     elapsed = (now - placed_at).total_seconds()
     stage_end = 0
-    for stage, seconds in zip(STAGES, durations):
+    for stage, seconds in stages:
         stage_end += seconds
         if elapsed < stage_end:
             return stage

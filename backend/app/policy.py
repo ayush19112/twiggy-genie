@@ -16,6 +16,9 @@ class Restrictions:
     max_eta: int | None
 
     def __post_init__(self):
+        # Copy, so a set the caller still holds cannot change these rules later.
+        # object.__setattr__ is how a frozen dataclass sets its own field.
+        object.__setattr__(self, "allergens", frozenset(self.allergens))
         if self.diet not in DIETS:
             raise ValueError(f"unknown diet: {self.diet}")
         unknown = self.allergens - ALLERGENS
