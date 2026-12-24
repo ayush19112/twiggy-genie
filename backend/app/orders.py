@@ -18,6 +18,7 @@ from app.cart import (
     cart_fields,
     check_dish,
     empty_cart,
+    is_id,
     load_cart,
     restrict,
     void_confirmation,
@@ -86,8 +87,11 @@ def preview_order(
         )
 
     warnings = []
-    if over_budget(cart.total, cart.rules):
-        warnings.append(f"₹{cart.total} is over the budget of ₹{cart.rules.max_total}")
+    # Said even if a higher limit for this order allows it.
+    if over_budget(cart.total, cart.profile):
+        warnings.append(f"₹{cart.total} is above the profile budget of ₹{cart.user.budget}")
+    if over_budget(cart.total, cart.asked):
+        warnings.append(f"₹{cart.total} is above this order's limit of ₹{cart.asked.max_total}")
     if is_high_value(cart.total):
         warnings.append(f"₹{cart.total} is a high value order (above ₹{HIGH_VALUE})")
     return PreviewResult(
@@ -219,12 +223,12 @@ def place_order(conn: psycopg.Connection, user: User, confirmation_id: str) -> O
 
 
 def _valid_confirmation(conn: psycopg.Connection, cart: Cart, confirmation_id: str) -> dict:
-    row = conn.execute(
+    row = is_id(confirmation_id) and conn.execute(
         """SELECT *, expires_at <= clock_timestamp() AS expired
            FROM confirmations WHERE id = %s AND user_id = %s""",
         [confirmation_id, cart.user.id],
     ).fetchone()
-    if row is None:
+    if not row:
         raise Refused("confirmation_not_found", "no such confirmation id; call preview_order")
     if row["used_at"]:
         raise Refused("confirmation_used", "this confirmation was already used to place an order")
@@ -249,6 +253,12 @@ def track_order(conn: psycopg.Connection, user: User, order_id: int | None = Non
 
 def cancel_order(conn: psycopg.Connection, user: User, order_id: int) -> OrderResult:
     cart = load_cart(conn, user)
+    if order_id is None:  # _read_order would take that to mean the latest
+        return OrderResult(
+            status="invalid_input",
+            message="order_id is required",
+            active_restrictions=active(cart),
+        )
     order = _read_order(conn, user, order_id)
     if order is None:
         return _no_order(cart)

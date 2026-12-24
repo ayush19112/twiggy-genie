@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 
 -- Cart. The row in carts holds what the user asked for in this request ("no peanuts",
--- "under 300"), on top of the profile. It is deleted when the cart is emptied or ordered.
+-- "under 300"), on top of the profile. It is deleted only when an order is placed,
+-- so removing the last dish does not forget an allergy.
 
 CREATE TABLE IF NOT EXISTS carts (
     user_id         bigint PRIMARY KEY REFERENCES users,

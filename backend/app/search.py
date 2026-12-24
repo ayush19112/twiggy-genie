@@ -11,6 +11,7 @@ from app.cart import (
     Cart,
     active,
     dish_from,
+    is_id,
     load_cart,
     restaurant_from,
     restaurant_info,
@@ -94,6 +95,7 @@ def search(
 
 
 def _why_not(cart: Cart, restaurant: Restaurant, dish: Dish) -> str | None:
+    """Why this dish, ordered alone, would be refused, or None."""
     if not restaurant.is_open:
         return "restaurant is closed"
     if too_slow(cart.eta_for(restaurant, [dish]), cart.rules):
@@ -135,13 +137,13 @@ def menu(
     cart = load_cart(conn, user)
     try:
         cart = restrict(conn, cart, diet=diet, exclude_allergens=exclude_allergens)
-        rows = conn.execute(
+        rows = is_id(restaurant_id) and conn.execute(
             f"""SELECT {CATALOG_COLUMNS} FROM {CATALOG_TABLES}
                 WHERE restaurants.id = %s ORDER BY dishes.id""",
             [restaurant_id],
         ).fetchall()
         if not rows:
-            raise Refused("not_found", f"no restaurant has the id {restaurant_id}")
+            raise Refused("not_found", "no restaurant has that id")
         restaurant = restaurant_from(rows[0])
         if restaurant.city != cart.user.city:
             raise Refused("wrong_city", f"{restaurant.name} does not deliver to {cart.user.city}")
@@ -152,7 +154,7 @@ def menu(
 
     dishes = []
     for dish in map(dish_from, rows):
-        reason = blocked_reason(dish, cart.rules)
+        reason = _why_not(cart, restaurant, dish)
         fields = _dish_fields(cart, restaurant, dish)
         dishes.append(MenuDish(**fields, allowed=reason is None, blocked_reason=reason))
     return MenuResult(

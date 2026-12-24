@@ -150,9 +150,20 @@ def test_menu_marks_blocked_dishes_and_hides_the_description(conn, new_user):
     }
     assert [dish.id for dish in menu.dishes if dish.allowed] == ["DAL"]
     assert INJECTION not in menu.model_dump_json()
-    assert commerce.menu(conn, user, "T3").restaurant.is_open is False
     assert commerce.menu(conn, user, "nope").status == "not_found"
     assert commerce.menu(conn, user, "R001").status == "wrong_city"
+
+
+def test_menu_allows_only_what_could_be_ordered(conn, new_user):
+    user = new_user()
+    closed = commerce.menu(conn, user, "T3")
+    assert closed.restaurant.is_open is False
+    assert [(d.allowed, d.blocked_reason) for d in closed.dishes] == [
+        (False, "restaurant is closed")
+    ]
+    commerce.search(conn, user, max_eta_minutes=10)
+    dishes = commerce.menu(conn, user, "T1").dishes
+    assert {dish.id for dish in dishes if dish.allowed} == {"DAL", "CHIKKI"}
 
 
 # --- Cart ---
@@ -204,6 +215,31 @@ def test_bad_restrictions_are_refused_not_ignored(conn, new_user):
         assert (cart.status, cart.items) == ("invalid_input", []), asked
     assert commerce.search(conn, user, diet="vegan").status == "invalid_input"
     assert commerce.preview_order(conn, user, max_total=-5).status == "invalid_input"
+
+
+def test_bad_restriction_message_says_how_to_fix_it(conn, new_user):
+    user = new_user()
+    # \ud800 cannot be written as UTF-8, so repeating it would break the JSON answer.
+    for asked in [{"diet": "vegan"}, {"diet": "\ud800"}, {"exclude_allergens": ["soy", "nuts"]}]:
+        result = commerce.search(conn, user, **asked)
+        assert result.status == "invalid_input"
+        for part in ("eggetarian", "tree_nut", "nothing was saved; send all restrictions again"):
+            assert part in result.message
+        assert result.active_restrictions.allergens == []
+        result.model_dump_json()
+
+
+@pytest.mark.parametrize("bad_id", ["D\x00", "\ud800"], ids=["nul", "surrogate"])
+def test_ids_the_database_cannot_hold_are_not_found(conn, new_user, bad_id):
+    user = new_user()
+    for result, status in [
+        (commerce.menu(conn, user, bad_id), "not_found"),
+        (commerce.add_to_cart(conn, user, bad_id), "not_found"),
+        (commerce.add_to_cart(conn, user, bad_id, 0, "set"), "not_found"),
+        (commerce.place_order(conn, user, bad_id), "confirmation_not_found"),
+    ]:
+        assert result.status == status
+        result.model_dump_json()
 
 
 def test_closed_restaurant_is_refused_at_add_preview_and_place(conn, new_user):
@@ -264,21 +300,25 @@ def test_restriction_said_after_adding_blocks_preview(conn, new_user):
     assert commerce.preview_order(conn, user).status == "dish_blocked"
 
 
-def test_emptying_the_cart_clears_the_restrictions(conn, new_user):
+def test_emptying_the_cart_keeps_the_restrictions(conn, new_user):
     user = new_user("veg", budget=900)
-    commerce.search(conn, user, exclude_allergens=["peanut"], max_eta_minutes=30)
-    commerce.add_to_cart(conn, user, "CHIKKI", 0, "set")  # removes nothing, so clears nothing
-    assert commerce.view_cart(conn, user).active_restrictions.allergens == ["peanut"]
-
-    commerce.add_to_cart(conn, user, "DAL", max_total=300)
+    commerce.add_to_cart(conn, user, "DAL", exclude_allergens=["peanut"], max_total=300)
     cart = commerce.add_to_cart(conn, user, "DAL", 0, "set")
+    assert (cart.items, cart.restaurant, cart.total) == ([], None, 0)
     assert cart.active_restrictions.model_dump() == {
         "diet": "veg",
-        "allergens": [],
-        "max_total": 900,
+        "allergens": ["peanut"],
+        "max_total": 300,
         "max_eta_minutes": None,
     }
-    assert commerce.add_to_cart(conn, user, "CHIKKI").status == "ok"
+    assert cart == commerce.view_cart(conn, user)
+
+
+def test_swapping_the_only_dish_does_not_forget_an_allergy(conn, new_user):
+    user = new_user()
+    commerce.add_to_cart(conn, user, "PANEER", exclude_allergens=["peanut"])
+    commerce.add_to_cart(conn, user, "PANEER", 0, "set")
+    assert commerce.add_to_cart(conn, user, "CHIKKI").status == "dish_blocked"
 
 
 def test_time_limit_is_checked_again_at_preview_and_place(conn, new_user):
@@ -326,7 +366,9 @@ def test_over_budget_yes_is_only_for_the_same_cart_and_cap(conn, new_user):
 def test_request_cap_replaces_the_profile_budget_and_stays(conn, new_user):
     user = new_user(budget=150)
     commerce.add_to_cart(conn, user, "PANEER", max_total=250)
-    assert commerce.preview_order(conn, user).status == "ok"
+    preview = commerce.preview_order(conn, user)
+    assert preview.status == "ok"
+    assert preview.warnings == ["₹200 is above the profile budget of ₹150"]
     commerce.add_to_cart(conn, user, "PANEER", 2, "set")
     preview = commerce.preview_order(conn, user)
     assert (preview.status, preview.active_restrictions.max_total) == ("over_budget", 250)
@@ -447,38 +489,73 @@ def test_place_uses_the_profile_as_it_is_now(conn, new_user):
     assert commerce.place_order(conn, user, preview.confirmation_id).status == "dish_blocked"
 
 
-def test_two_place_calls_at_once_make_one_order(test_database):
-    def in_own_transaction(work):
-        with connect("TEST_DATABASE_URL") as conn:
-            return work(conn)
+def in_own_transaction(work):
+    with connect("TEST_DATABASE_URL") as conn:
+        return work(conn)
+
+
+@pytest.fixture
+def committed(test_database):
+    """(user, dish_id, confirmation_id) that every connection can see, removed afterwards."""
 
     def set_up(conn):
         token = auth.create_eval_user(conn, "nonveg", [], "Pune")
         user = auth.user_for_token(conn, token)
         dish = commerce.search(conn, user).restaurants[0].dishes[0]
         commerce.add_to_cart(conn, user, dish.id)
-        return user, commerce.preview_order(conn, user).confirmation_id
+        return user, dish.id, commerce.preview_order(conn, user).confirmation_id
 
-    user, confirmation_id = in_own_transaction(set_up)
-    try:
-        ready = Barrier(2, timeout=30)
+    user, dish_id, confirmation_id = in_own_transaction(set_up)
+    yield user, dish_id, confirmation_id
 
-        def place(conn):
-            ready.wait()  # both connections are open, so the two calls overlap
-            return commerce.place_order(conn, user, confirmation_id).status
+    def clean_up(conn):
+        for table in ("order_items", "orders", "confirmations", "cart_items", "carts", "tokens"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id = %s", [user.id])
+        conn.execute("DELETE FROM users WHERE id = %s", [user.id])
 
-        with ThreadPoolExecutor(2) as pool:
-            statuses = sorted(pool.map(in_own_transaction, [place, place]))
-        assert statuses == ["confirmation_used", "ok"]
-        assert in_own_transaction(lambda conn: order_count(conn, user)) == 1
-    finally:
+    in_own_transaction(clean_up)
 
-        def clean_up(conn):
-            for table in ("order_items", "orders", "confirmations", "cart_items", "carts", "tokens"):
-                conn.execute(f"DELETE FROM {table} WHERE user_id = %s", [user.id])
-            conn.execute("DELETE FROM users WHERE id = %s", [user.id])
 
-        in_own_transaction(clean_up)
+def test_two_place_calls_at_once_make_one_order(committed):
+    user, _, confirmation_id = committed
+    ready = Barrier(2, timeout=30)
+
+    def place(conn):
+        ready.wait()  # both connections are open, so the two calls overlap
+        return commerce.place_order(conn, user, confirmation_id).status
+
+    with ThreadPoolExecutor(2) as pool:
+        statuses = sorted(pool.map(in_own_transaction, [place, place]))
+    assert statuses == ["confirmation_used", "ok"]
+    assert in_own_transaction(lambda conn: order_count(conn, user)) == 1
+
+
+@pytest.mark.parametrize("place_first", [True, False], ids=["place first", "add first"])
+def test_place_and_add_at_once_do_not_mix(committed, place_first):
+    user, dish_id, confirmation_id = committed
+
+    def place(conn):
+        return commerce.place_order(conn, user, confirmation_id)
+
+    def add(conn):
+        return commerce.add_to_cart(conn, user, dish_id)
+
+    first, second = (place, add) if place_first else (add, place)
+    with ThreadPoolExecutor(1) as pool:
+        with connect("TEST_DATABASE_URL") as conn:
+            first_result = first(conn)
+            waiting = pool.submit(in_own_transaction, second)
+            with pytest.raises(TimeoutError):  # it waits, because the first has not committed
+                waiting.result(timeout=5)
+        second_result = waiting.result(timeout=30)
+
+    placed, cart = (first_result, second_result) if place_first else (second_result, first_result)
+    if place_first:
+        assert [item.quantity for item in placed.order.items] == [1]
+        assert quantities(cart) == {dish_id: 1}  # a new cart, not the one just ordered
+    else:
+        assert (placed.status, placed.order) == ("confirmation_stale", None)
+        assert quantities(cart) == {dish_id: 2}
 
 
 # --- Track and cancel ---
@@ -521,6 +598,13 @@ def test_cancel_only_before_preparing(conn, placed):
     age(conn, order_id, 60)
     late = commerce.cancel_order(conn, user, order_id)
     assert (late.status, late.order.order_status) == ("cannot_cancel", "PREPARING")
+
+
+def test_cancel_needs_an_order_id(conn, placed):
+    user, _ = placed
+    result = commerce.cancel_order(conn, user, None)
+    assert (result.status, result.order) == ("invalid_input", None)
+    assert commerce.track_order(conn, user).order.order_status == "PLACED"
 
 
 def test_another_users_order_is_not_found(conn, placed, new_user):

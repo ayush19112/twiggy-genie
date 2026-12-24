@@ -11,7 +11,7 @@ import psycopg
 from app.auth import MAX_BUDGET
 from app.eta import distance_km, eta_minutes
 from app.models import Dish, Restaurant, User
-from app.policy import Restrictions, blocked_reason, tighten
+from app.policy import ALLERGENS, DIETS, Restrictions, blocked_reason, tighten
 from app.results import ActiveRestrictions, CartResult, Item, Refused, RestaurantInfo
 
 MAX_QUANTITY = 50  # of one dish
@@ -59,10 +59,13 @@ class Cart:
     lines: list[Line]
 
     @property
+    def profile(self) -> Restrictions:
+        return Restrictions(self.user.diet, self.user.allergens, self.user.budget, None)
+
+    @property
     def rules(self) -> Restrictions:
-        profile = Restrictions(self.user.diet, self.user.allergens, self.user.budget, None)
         return tighten(
-            profile,
+            self.profile,
             diet=self.asked.diet,
             allergens=self.asked.allergens,
             max_total=self.asked.max_total,
@@ -124,15 +127,18 @@ def restrict(
 ) -> Cart:
     """Save what the user just asked for, so it also applies to every later call."""
     if max_total is not None and not 1 <= max_total <= MAX_BUDGET:
-        raise Refused("invalid_input", f"max_total must be from 1 to {MAX_BUDGET}")
+        raise _bad_restriction(f"max_total must be from 1 to {MAX_BUDGET}")
     if max_eta_minutes is not None and not 1 <= max_eta_minutes <= MAX_ETA_LIMIT:
-        raise Refused("invalid_input", f"max_eta_minutes must be from 1 to {MAX_ETA_LIMIT}")
+        raise _bad_restriction(f"max_eta_minutes must be from 1 to {MAX_ETA_LIMIT}")
     try:
         new = Restrictions(
             diet or "nonveg", frozenset(exclude_allergens or ()), max_total, max_eta_minutes
         )
-    except ValueError as error:  # an unknown diet or allergen
-        raise Refused("invalid_input", str(error)) from None
+    except ValueError:
+        raise _bad_restriction(
+            f"unknown diet or allergen; diets: {', '.join(DIETS)}; "
+            f"allergens: {', '.join(sorted(ALLERGENS))}"
+        ) from None
 
     asked = tighten(
         cart.asked,
@@ -155,6 +161,13 @@ def restrict(
     return replace(cart, asked=asked)
 
 
+def _bad_restriction(problem: str) -> Refused:
+    # Said every time, so a client does not fix one value and drop the good ones sent with it.
+    return Refused(
+        "invalid_input", f"{problem}. nothing was saved; send all restrictions again"
+    )
+
+
 def void_confirmation(conn: psycopg.Connection, user: User) -> None:
     """The live one, if there is one. An expired one counts as live until it is voided."""
     conn.execute(
@@ -165,10 +178,19 @@ def void_confirmation(conn: psycopg.Connection, user: User) -> None:
 
 
 def empty_cart(conn: psycopg.Connection, cart: Cart) -> Cart:
-    """Remove the items and forget the restrictions stated for them."""
+    """After an order: remove the items and forget the restrictions stated for them.
+
+    Only place_order calls this. Removing the last dish must not forget "no peanuts",
+    because the user may be about to add another dish instead.
+    """
     conn.execute("DELETE FROM cart_items WHERE user_id = %s", [cart.user.id])
     conn.execute("DELETE FROM carts WHERE user_id = %s", [cart.user.id])
     return Cart(cart.user, NOTHING_ASKED, None, [])
+
+
+def is_id(text: str) -> bool:
+    """False for text no id can be, such as a NUL, which the database raises an error for."""
+    return text.isascii() and text.isprintable()
 
 
 def check_dish(cart: Cart, restaurant: Restaurant, dish: Dish) -> None:
@@ -228,22 +250,20 @@ def _change(
         if not current:
             raise Refused("not_found", "that dish is not in the cart")
         void_confirmation(conn, cart.user)
-        if not others:
-            return empty_cart(conn, cart)
         conn.execute(
             "DELETE FROM cart_items WHERE user_id = %s AND dish_id = %s", [cart.user.id, dish_id]
         )
-        return replace(cart, lines=others)
+        return replace(cart, restaurant=cart.restaurant if others else None, lines=others)
 
     if mode == "add":
         quantity += current
     if quantity > MAX_QUANTITY:
         raise Refused("invalid_input", f"at most {MAX_QUANTITY} of one dish")
-    row = conn.execute(
+    row = is_id(dish_id) and conn.execute(
         f"SELECT {CATALOG_COLUMNS} FROM {CATALOG_TABLES} WHERE dishes.id = %s", [dish_id]
     ).fetchone()
-    if row is None:
-        raise Refused("not_found", f"no dish has the id {dish_id}")
+    if not row:
+        raise Refused("not_found", "no dish has that id")
     dish, restaurant = dish_from(row), restaurant_from(row)
     check_dish(cart, restaurant, dish)
 

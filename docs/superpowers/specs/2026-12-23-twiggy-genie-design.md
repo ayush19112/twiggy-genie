@@ -88,7 +88,7 @@ Email and password (salted slow hash). Tokens are 32 random bytes; only the SHA-
 
 A dish is blocked if its `allergens` overlap the user's. The seven allergens in the data: dairy, egg, gluten, peanut, shellfish, soy, tree_nut.
 
-Requests can add restrictions ("no peanuts", "I'm vegetarian", "in 30 minutes"). Any restriction passed to **any** tool is saved on the user's cart, applies to every later call (add, preview, place), and is cleared after the order or by emptying the cart. Allergen and diet restrictions can only tighten the profile. Outputs include `active_restrictions`.
+Requests can add restrictions ("no peanuts", "I'm vegetarian", "in 30 minutes"). Any restriction passed to **any** tool is saved on the user's cart, applies to every later call (add, preview, place), and is cleared only after an order is placed. Emptying the cart keeps them, so swapping the only dish cannot forget an allergy. Allergen and diet restrictions can only tighten the profile. Outputs include `active_restrictions`.
 
 ### Budget
 
