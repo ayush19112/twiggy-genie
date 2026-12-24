@@ -99,6 +99,12 @@ def _cap_price(sent: dict, asked: int | None, budget: int | None) -> None:
 
 # --- After the call ---
 
+PASSED = (
+    "Every dish listed already passes this user's diet and allergy filters, "
+    "so for a Jain user each one is Jain"
+)
+LOOK_WIDER = "To offer something else, search again without query or cuisine and name one dish"
+
 
 def shrink(tool: str, result: dict) -> dict:
     """The part of a result the model needs. A confirmation id is never in it."""
@@ -108,7 +114,10 @@ def shrink(tool: str, result: dict) -> dict:
     if tool == "search_restaurants" and "restaurants" in result:
         small["restaurants"] = [_small_restaurant(hit) for hit in result["restaurants"]]
         small["more_restaurants"] = result["more_restaurants"]
-        small["excluded"] = result["excluded"]
+        if not small["restaurants"]:  # with results beside them, the model read "none"
+            small["excluded"] = result["excluded"]
+        hint = PASSED if small["restaurants"] else LOOK_WIDER
+        small["message"] = f"{small['message']}. {hint}" if "message" in small else hint
     elif tool == "get_menu" and result.get("restaurant"):
         small["restaurant"] = result["restaurant"]["name"]
         small["dishes"] = [dish_line(dish) for dish in result["dishes"] if dish["allowed"]]

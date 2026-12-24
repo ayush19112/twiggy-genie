@@ -14,18 +14,14 @@ FastAPI (Python 3.12) and Next.js, made for Vercel, with Neon Postgres. How it w
 
 ## Status
 
-> **TODO: the live link does not have this code yet.** https://twiggy-genie-nine-tan.vercel.app
-> still serves an early hosting test: a placeholder page, a health check and one dummy MCP tool
-> (checked on 2026-12-24). The deployment of the real app is blocked by an account step at Vercel.
-> The commands below that use the live link work only after that.
+Live at https://twiggy-genie-nine-tan.vercel.app (2026-12-24).
 
-| | State on 2026-12-24 |
+| | How it was checked |
 |---|---|
-| REST, MCP server, rules | Done, tested locally over HTTP |
-| Web app | Done, checked in Chromium on localhost |
-| Genie | Done, tested with a **made-up model only**. No real model has answered yet |
-| All of the above on the live link | **TODO** |
-| Eval results | **TODO**, see [Evals](#evals) |
+| Test token, `/mcp` | Live: a full order (menu, search, add, preview, place, track, cancel) with the official MCP client. No token gives 401 |
+| Genie | Live, with real models: the 40 sample requests, see [Evals](#evals) |
+| Web app | In Chromium on localhost with a made-up model. On the live link only the page load was checked |
+| Desktop MCP clients | Not tried |
 
 ## Get a test token
 
@@ -57,21 +53,22 @@ Address: `https://twiggy-genie-nine-tan.vercel.app/mcp` (Streamable HTTP). Tools
 `track_order`, `cancel_order`.
 
 **MCP Inspector (command line).** Run against the local server: listing the tools and calling one
-both worked. TODO: not run against the live link.
+both worked. The command below was not run against the live link; the
+Python MCP client was.
 
 ```bash
 npx @modelcontextprotocol/inspector --cli https://twiggy-genie-nine-tan.vercel.app/mcp \
   --transport http --method tools/list --header "Authorization: Bearer <token>"
 ```
 
-**Claude Code.** TODO: not run yet.
+**Claude Code.** Not tried.
 
 ```bash
 claude mcp add --transport http twiggy-genie https://twiggy-genie-nine-tan.vercel.app/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
-**Claude Desktop**, through `mcp-remote`. TODO: not run yet.
+**Claude Desktop**, through `mcp-remote`. Not tried.
 
 ```json
 {
@@ -86,7 +83,7 @@ claude mcp add --transport http twiggy-genie https://twiggy-genie-nine-tan.verce
 }
 ```
 
-**Cursor**, in `.cursor/mcp.json`. TODO: not run yet.
+**Cursor**, in `.cursor/mcp.json`. Not tried.
 
 ```json
 {
@@ -154,7 +151,8 @@ uv run pytest
 The last full run, on 2026-12-24, had 612 passed and took 27 minutes, mostly waiting for a distant
 database.
 Tests that need the database are skipped if `TEST_DATABASE_URL` is not set. There are no automated
-tests for the frontend.
+tests for the frontend. Later changes added four tests; after
+them only the agent tests and those four were run again (57 passed).
 
 ## Evals
 
@@ -182,9 +180,31 @@ expects a confirmation. It writes `evals/results/run.json` (with the whole conve
 
 ### Results
 
-> **TODO: not yet run.** There are no results, because there is no model key and the app is not
-> deployed. The script itself was tried on all 40 requests against a local server with the made-up
-> model. Those numbers say nothing about Genie, so they are not shown here.
+Against the live link on 2026-12-24, with `gemini-3.5-flash-lite` and `openai/gpt-oss-120b` as the
+fallback. Full table and conversations: [run.md](evals/results/run.md), [run.json](evals/results/run.json).
+
+| Measure | Last run |
+|---|---|
+| Task success | 40 of 40 (3 of them with another dish than asked for) |
+| Constraint violations | 0 |
+| Tool calls for each intent | 3.4 |
+| Time of a turn with the model | 5.0 s median, 20.7 s slowest |
+| Estimated cost at list price | $0.00267 for each intent |
+
+**Read the 100% with care.** The prompt and the search result messages were changed after looking at
+failures in these same 40 requests, so it is not a score on unseen requests. The model also does not
+answer the same way every time.
+
+| Run | Passed | Violations | What changed after it |
+|---|---|---|---|
+| [1](evals/results/run1.md) | 36 of 40 | 0 | Prompt: do not add a cuisine nobody asked for, offer a named dish |
+| [2](evals/results/run2.md) | 35 of 40 | 0 | Search results now say that every dish listed passes the user's diet and allergies |
+| [Last](evals/results/run.md) | 40 of 40 | 0 | |
+
+The failure worth telling: for "jain food, gluten free" the search returned only allowed dishes, but
+each line said "veg" and nothing said Jain. The model concluded that none was Jain and refused. The
+rules were right; the result did not tell the model enough. The fix is in
+[tools.py](backend/app/genie/tools.py).
 
 ## Known limits
 
@@ -221,7 +241,7 @@ expects a confirmation. It writes `evals/results/run.json` (with the whole conve
   one day's quota.
 
 **Not checked yet**
-- Everything on the live link: streaming of long answers, function time limits, sign-in, speed. On the
-  development machine a turn took about 15 seconds, far from the database.
+- On the live link: the web app's sign-up, sign-in and chat in a browser, and a tab closed while
+  Genie answers.
 - Browsers other than Chromium. The sign-in cookie is marked Secure, which Safari may refuse on
   `http://localhost`.
