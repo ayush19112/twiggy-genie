@@ -1,0 +1,15 @@
+# When this file exists Vercel ignores .gitignore, so secrets are listed here too.
+.env
+.env.*
+.git
+.venv
+__pycache__
+.pytest_cache
+node_modules
+.next
+.vercel
+.superpowers
+.playwright-mcp
+backend/tests
+data
+docs
