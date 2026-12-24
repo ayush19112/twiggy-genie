@@ -138,6 +138,10 @@ CREATE TABLE IF NOT EXISTS chats (
     FOREIGN KEY (pending_confirmation_id, user_id) REFERENCES confirmations (id, user_id)
 );
 
+-- The open question: what was asked, and what the user saw (see app/genie/store.py). Its own
+-- statement, because a database made before it existed keeps its old chats table.
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS pending jsonb;
+
 CREATE TABLE IF NOT EXISTS messages (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- also the order in the chat
     chat_id    bigint NOT NULL,

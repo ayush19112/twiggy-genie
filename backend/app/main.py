@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api import router
+from app.genie.routes import router as genie_router
 from app.mcp_server import mcp, mcp_app
 
 
@@ -45,6 +46,7 @@ def health() -> dict[str, str]:
 
 
 app.include_router(router)
+app.include_router(genie_router)
 
 # Last, because a mount at "/" catches every path not matched above.
 # The MCP app serves exactly /mcp.

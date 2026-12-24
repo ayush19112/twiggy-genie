@@ -86,6 +86,9 @@ def server(test_database):
         thread.join()
 
     with connect(NAME) as conn:
-        for table in ("order_items", "orders", "confirmations", "cart_items", "carts", "tokens"):
+        for table in (
+            "messages", "chats", "order_items", "orders", "confirmations", "cart_items", "carts",
+            "tokens",
+        ):
             conn.execute(f"DELETE FROM {table} WHERE user_id > %s", [last_id])
         conn.execute("DELETE FROM users WHERE id > %s", [last_id])

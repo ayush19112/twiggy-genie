@@ -4,6 +4,7 @@ Every public commerce function starts with load_cart, which locks the user's row
 caller's transaction ends. So one user's calls run one at a time, on fresh data.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, fields, replace
 
 import psycopg
@@ -289,6 +290,31 @@ def _change(
 
 def view_cart(conn: psycopg.Connection, user: User) -> CartResult:
     return CartResult(**cart_fields(load_cart(conn, user)))
+
+
+def remember(
+    conn: psycopg.Connection,
+    user: User,
+    *,
+    diet: str | None,
+    allergens: Iterable[str],
+    max_total: int | None,
+    max_eta: int | None,
+) -> tuple[CartResult, Restrictions]:
+    """Save what code read from the user's own words, before any model sees them.
+
+    Returns the cart, and all that the user has asked for on top of the profile. A number out
+    of range is moved into it, because refusing it would lose an allergy said with it.
+    """
+    cart = restrict(
+        conn,
+        load_cart(conn, user),
+        diet=diet,
+        exclude_allergens=list(allergens),
+        max_total=None if max_total is None else min(max(max_total, 1), MAX_BUDGET),
+        max_eta_minutes=None if max_eta is None else min(max(max_eta, 1), MAX_ETA_LIMIT),
+    )
+    return CartResult(**cart_fields(cart)), cart.asked
 
 
 def clear_restrictions(conn: psycopg.Connection, user: User) -> CartResult:
