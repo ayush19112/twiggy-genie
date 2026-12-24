@@ -135,11 +135,41 @@ def test_tool_calls_and_gemini_signatures():
     assert sent["function"] == CALL["function"]
 
 
-def test_arguments_that_are_not_an_object():
-    broken = {**CALL, "function": {"name": "view_cart", "arguments": "[1"}}
+def reply_to(**changes):
+    call = {**CALL, **changes}
 
     def answer(request):
-        message = {"role": "assistant", "tool_calls": [broken]}
+        message = {"role": "assistant", "tool_calls": [call, call]}
         return httpx2.Response(200, json={"choices": [{"message": message}]})
 
-    assert ask(answer)[0].tool_calls[0].arguments is None
+    return ask(answer)[0]
+
+
+@pytest.mark.parametrize("raw, arguments", [("[1", None), ("[1]", None), ("", {}), (None, {})])
+def test_bad_arguments_are_not_sent_back(raw, arguments):
+    reply = reply_to(function={"name": "view_cart", "arguments": raw})
+    assert reply.tool_calls[0].arguments == arguments
+    assert reply.message["tool_calls"][0]["function"] == {"name": "view_cart", "arguments": "{}"}
+
+
+@pytest.mark.parametrize("given", ["", None])
+def test_a_call_without_an_id_gets_one(given):
+    reply = reply_to(id=given)
+    ids = [call.id for call in reply.tool_calls]
+    assert all(ids) and len(set(ids)) == 2
+    assert [call["id"] for call in reply.message["tool_calls"]] == ids
+
+
+@pytest.mark.parametrize(
+    "bad", [{"text": "<html>"}, {"json": {"choices": []}}, {"json": {"choices": [{}]}}, {"json": []}]
+)
+def test_an_unreadable_answer_falls_back(bad):
+    def answer(request):
+        if "google" in request.url.host:
+            return httpx2.Response(200, **bad)
+        return httpx2.Response(200, json=ANSWER)
+
+    assert ask(answer)[0].model == "openai/gpt-oss-120b"
+    with pytest.raises(llm.ModelError) as caught:
+        ask(lambda request: httpx2.Response(200, **bad))
+    assert caught.value.code == "model_unavailable"

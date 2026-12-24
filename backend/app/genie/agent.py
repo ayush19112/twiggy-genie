@@ -3,7 +3,7 @@
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 
 from app.genie import confirm, llm, mcp_client, store, tools
 from app.genie.mcp_client import Tools, ToolsDown
@@ -13,6 +13,7 @@ from app.genie.stream import Event, Out
 
 MAX_STEPS = 8  # model calls in one turn
 MAX_CALLS_PER_STEP = 5
+TURN_SECONDS = 50
 
 _running: set[asyncio.Task] = set()  # asyncio itself keeps only a weak reference
 
@@ -52,7 +53,6 @@ def _fail(out: Out, code: str, message: str, retry_after: int | None = None) -> 
 
 async def _answer(turn: Turn, model: llm.Model | None, out: Out) -> None:
     if turn.ask_which_allergy:
-        await asyncio.to_thread(store.save_pending, turn, store.Pending(ask="allergy"))
         out.say(confirm.WHICH_ALLERGY)
         return
     if turn.new_unfiltered_allergy:
@@ -71,25 +71,38 @@ async def _answer(turn: Turn, model: llm.Model | None, out: Out) -> None:
                     await confirm.answer_yes(turn, mcp, out, turn.said_yes_to)
                 else:
                     await _loop(turn, model, mcp, out)
-            except (llm.ModelError, ToolsDown) as error:
+            except (llm.ModelError, ToolsDown, TimeoutError) as error:
                 problem = error
     except ToolsDown as error:  # closing a connection that was lost
         problem = problem or error
     if isinstance(problem, llm.ModelError):
         _fail(out, problem.code, str(problem), problem.retry_after)
+    elif isinstance(problem, TimeoutError):
+        out.say(
+            "This is taking too long, so I stopped here. Nothing was ordered. Please check your "
+            "cart and tell me how you want to go on."
+        )
     elif problem:
         _fail(out, "tools_unavailable", "The shop is not answering. Please try again.")
 
 
+async def _in_time(deadline: float, work: Awaitable):
+    """TimeoutError at the deadline. Used for the slow calls only, one by one, so that saving a
+    question and showing it can never be cut in two."""
+    async with asyncio.timeout_at(deadline):
+        return await work
+
+
 async def _loop(turn: Turn, model: llm.Model, mcp: Tools, out: Out) -> None:
-    offered = tools.for_model(await mcp.list())
+    deadline = asyncio.get_running_loop().time() + TURN_SECONDS
+    offered = tools.for_model(await _in_time(deadline, mcp.list()))
     messages = [
         {"role": "system", "content": system_prompt(turn)},
         *turn.history,
         {"role": "user", "content": turn.text},
     ]
     for _ in range(MAX_STEPS):
-        reply = await model.complete(messages, offered)
+        reply = await _in_time(deadline, model.complete(messages, offered))
         out.counts["model_calls"] += 1
         out.counts["prompt_tokens"] += reply.prompt_tokens
         out.counts["completion_tokens"] += reply.completion_tokens
@@ -104,7 +117,7 @@ async def _loop(turn: Turn, model: llm.Model, mcp: Tools, out: Out) -> None:
         messages.append(reply.message)
         for number, call in enumerate(reply.tool_calls):
             if number < MAX_CALLS_PER_STEP:
-                small = await _run_call(turn, mcp, out, call)
+                small = await _run_call(turn, mcp, out, call, deadline)
             else:  # each call still needs an answer
                 small = _refusal("too many tool calls at once")
             if small is None:  # the user has been asked to confirm, and it is their turn
@@ -118,11 +131,15 @@ def _refusal(message: str) -> dict:
     return {"status": "not_available", "message": message}
 
 
-async def _run_call(turn: Turn, mcp: Tools, out: Out, call: llm.ToolCall) -> dict | None:
+async def _run_call(
+    turn: Turn, mcp: Tools, out: Out, call: llm.ToolCall, deadline: float
+) -> dict | None:
     """What to tell the model, or None if a preview was shown and the turn is over."""
     refused = None
     if call.arguments is None:
         refused = {"status": "error", "message": "the arguments are not a JSON object"}
+    elif call.name == "view_cart":
+        refused = _refusal("the cart is in your instructions, and in each add_to_cart result")
     elif call.name in tools.HIDDEN_TOOLS:
         refused = _refusal("only the app places orders, after the user's yes to preview_order")
     elif call.name == "cancel_order" and "cancel" not in turn.text.lower():
@@ -136,7 +153,7 @@ async def _run_call(turn: Turn, mcp: Tools, out: Out, call: llm.ToolCall) -> dic
     )
     out.send("tool_call", id=call.id, name=call.name, arguments=arguments)
     out.counts["tool_calls"] += 1
-    result = await mcp.call(call.name, arguments)
+    result = await _in_time(deadline, mcp.call(call.name, arguments))
     small = tools.shrink(call.name, result)
     if call.name == "search_restaurants":
         # So the model can name the limit that emptied a search.
@@ -146,7 +163,7 @@ async def _run_call(turn: Turn, mcp: Tools, out: Out, call: llm.ToolCall) -> dic
 
     if "active_restrictions" in result:
         turn.cart = {**turn.cart, "active_restrictions": result["active_restrictions"]}
-    if call.name in ("add_to_cart", "view_cart") and "items" in result:
+    if call.name == "add_to_cart" and "items" in result:
         out.send("cart", **result)
     if result.get("order"):
         out.send("order_status", **result["order"])

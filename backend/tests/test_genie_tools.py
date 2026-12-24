@@ -23,12 +23,15 @@ def test_place_order_and_the_flags_are_hidden_from_the_model():
         "properties": {
             "query": {**string_or_null, "description": "words"},
             "allow_over_budget": {"type": "boolean"},
+            "diet": string_or_null,
+            "max_total": string_or_null,
+            "max_eta_minutes": string_or_null,
             "acknowledge_high_value": {"type": "boolean"},
         },
     }
     given = [
         {"name": name, "description": "d", "input_schema": schema}
-        for name in ("preview_order", "place_order")
+        for name in ("preview_order", "place_order", "view_cart")
     ]
     [only] = tools.for_model(given)
     assert only["type"] == "function"
@@ -40,36 +43,29 @@ def test_place_order_and_the_flags_are_hidden_from_the_model():
 
 
 @pytest.mark.parametrize("tool", ["search_restaurants", "get_menu", "add_to_cart", "preview_order"])
-def test_allergies_and_diet_are_forced_into_every_tool_that_takes_them(tool):
+def test_what_the_user_said_is_in_every_tool_that_takes_it(tool):
     sent = tools.enforce(tool, {"exclude_allergens": ["egg"], "diet": "nonveg"}, ASKED, active())
-    assert sent["exclude_allergens"] == ["egg", "peanut"]
+    assert sent["exclude_allergens"] == ["egg", "peanut"]  # the model may add an allergy
     assert sent["diet"] == "veg"
+    assert sent.get("max_total") == (300 if tool in tools.TAKE_MAX_TOTAL else None)
+    assert sent.get("max_eta_minutes") == (30 if tool in tools.TAKE_MAX_ETA else None)
 
 
-def test_the_model_may_be_stricter():
-    sent = tools.enforce(
-        "add_to_cart", {"diet": "jain", "max_total": 200, "max_eta_minutes": 20}, ASKED,
-        active(max_total=300, max_eta_minutes=30),
-    )
-    assert (sent["diet"], sent["max_total"], sent["max_eta_minutes"]) == ("jain", 200, 20)
+def test_a_cap_or_diet_from_the_model_is_dropped():
+    made_up = {"diet": "jain", "max_total": 200, "max_eta_minutes": 20}
+    assert tools.enforce("add_to_cart", made_up, NOTHING, active(max_total=400)) == {}
+    sent = tools.enforce("add_to_cart", made_up, ASKED, active(max_total=300))
+    assert (sent["diet"], sent["max_total"], sent["max_eta_minutes"]) == ("veg", 300, 30)
 
 
-def test_the_model_cannot_raise_a_cap():
-    now = active(max_total=300, max_eta_minutes=30)
-    sent = tools.enforce("preview_order", {"max_total": 9000, "max_eta_minutes": 90}, ASKED, now)
-    assert (sent["max_total"], sent["max_eta_minutes"]) == (300, 30)
-    # Nor the profile's budget, when the user stated no cap.
-    sent = tools.enforce("preview_order", {"max_total": 9000}, NOTHING, active(max_total=400))
-    assert sent["max_total"] == 400
+def test_max_price_is_cut_to_what_the_whole_order_may_cost():
+    def price(asked, now, **arguments):
+        return tools.enforce("search_restaurants", arguments, asked, now).get("max_price")
 
-
-def test_stated_caps_are_sent_if_the_model_forgets_them():
-    now = active(max_total=300, max_eta_minutes=30)
-    sent = tools.enforce("add_to_cart", {"dish_id": "D0001"}, ASKED, now)
-    assert (sent["max_total"], sent["max_eta_minutes"]) == (300, 30)
-    sent = tools.enforce("search_restaurants", {"query": "dosa", "max_price": 500}, ASKED, now)
-    assert (sent["max_price"], sent["max_eta_minutes"]) == (300, 30)
-    assert "max_total" not in sent  # search does not take it
+    assert price(ASKED, active(max_total=300), max_price=500) == 300
+    assert price(ASKED, active(max_total=300), max_price=100) == 100
+    assert price(ASKED, active(max_total=300)) == 300
+    assert price(NOTHING, active(max_total=400), max_price=9000) == 400  # the profile's budget
 
 
 def test_the_flags_are_removed():
@@ -85,15 +81,9 @@ def test_nothing_is_added_where_nothing_was_asked():
 
 
 def test_odd_values_do_not_crash():
-    sent = tools.enforce(
-        "add_to_cart",
-        {"exclude_allergens": "egg", "diet": "vegan", "max_total": "lots", "max_eta_minutes": None},
-        ASKED,
-        active(max_total=300, max_eta_minutes=30),
-    )
-    assert sent["exclude_allergens"] == ["egg", "peanut"]
-    assert sent["diet"] == "vegan"  # the server refuses it and lists the valid ones
-    assert (sent["max_total"], sent["max_eta_minutes"]) == (300, 30)
+    odd = {"exclude_allergens": "egg", "max_price": "lots"}
+    sent = tools.enforce("search_restaurants", odd, ASKED, active(max_total=300))
+    assert (sent["exclude_allergens"], sent["max_price"]) == (["egg", "peanut"], 300)
 
 
 def test_search_results_are_made_small():

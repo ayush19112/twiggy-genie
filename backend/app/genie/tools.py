@@ -6,9 +6,17 @@ is in the call, whatever the model wrote, and that only the user can overrule a 
 
 from app.policy import DIETS, Restrictions
 
-HIDDEN_TOOLS = {"place_order"}
-# Only code sets these, in confirm.py, after the user's yes.
-USER_ONLY_FLAGS = {"allow_over_budget", "acknowledge_high_value"}
+# The cart is in the prompt, and some providers refuse a tool without arguments (view_cart).
+HIDDEN_TOOLS = {"place_order", "view_cart"}
+HIDDEN_ARGUMENTS = {
+    # Only code sets these, in confirm.py, after the user's yes.
+    "allow_over_budget",
+    "acknowledge_high_value",
+    # These are remembered for the whole cart, so only the user's own words set them.
+    "diet",
+    "max_total",
+    "max_eta_minutes",
+}
 
 TAKE_ALLERGENS_AND_DIET = {"search_restaurants", "get_menu", "add_to_cart", "preview_order"}
 TAKE_MAX_TOTAL = {"add_to_cart", "preview_order"}
@@ -16,8 +24,6 @@ TAKE_MAX_ETA = {"search_restaurants", "add_to_cart", "preview_order"}
 
 # Dropped from the schemas, because every model call pays for them. The server checks ranges.
 UNSENT_KEYS = {"anyOf", "default", "title", "minimum", "maximum"}
-# The app fills these in, and their names say enough.
-SELF_EXPLAINING = {"exclude_allergens", "diet", "max_total", "max_eta_minutes"}
 DISHES_SHOWN = 3  # of each restaurant in a search; free model quotas are small
 
 
@@ -44,15 +50,13 @@ def for_model(tools: list[dict]) -> list[dict]:
 def _small_schema(schema: dict) -> dict:
     properties = {}
     for name, field in schema.get("properties", {}).items():
-        if name in USER_ONLY_FLAGS:
+        if name in HIDDEN_ARGUMENTS:
             continue
         # "string or null, default null" becomes "string": it can be left out anyway.
         for option in field.get("anyOf", []):
             if option != {"type": "null"}:
                 field = {**field, **option}
         kept = {key: value for key, value in field.items() if key not in UNSENT_KEYS}
-        if name in SELF_EXPLAINING:
-            kept.pop("description", None)
         properties[name] = kept
     return {"type": "object", "properties": properties, "required": schema.get("required", [])}
 
@@ -61,43 +65,36 @@ def enforce(tool: str, arguments: dict, asked: Restrictions, active: dict) -> di
     """The arguments to really send.
 
     asked: what the user has said in chat. active: that and the profile together, as the last
-    result showed it. The model may be stricter than both, never looser.
+    result showed it. The model can add an allergy, but not leave one out.
     """
     sent = {
         name: value
         for name, value in arguments.items()
-        if name not in USER_ONLY_FLAGS and value is not None
+        if name not in HIDDEN_ARGUMENTS and value is not None
     }
     if tool in TAKE_ALLERGENS_AND_DIET:
-        allergens = sent.get("exclude_allergens", [])
+        allergens = sent.pop("exclude_allergens", [])
         allergens = allergens if isinstance(allergens, list) else [allergens]
         if allergens or asked.allergens:
             sent["exclude_allergens"] = sorted({*map(str, allergens), *asked.allergens})
-        # An unknown diet is left for the server, which answers with the list of valid ones.
-        if sent.get("diet", asked.diet) in DIETS:
-            diet = min(sent.get("diet", "nonveg"), asked.diet, key=DIETS.index)
-            if "diet" in sent or diet != "nonveg":
-                sent["diet"] = diet
-    if tool in TAKE_MAX_TOTAL:
-        _cap(sent, "max_total", asked.max_total, active["max_total"])
-    if tool in TAKE_MAX_ETA:
-        _cap(sent, "max_eta_minutes", asked.max_eta, active["max_eta_minutes"])
-    if tool == "search_restaurants":  # one dish cannot cost more than the whole order may
-        _cap(sent, "max_price", asked.max_total, active["max_total"])
+        if asked.diet != "nonveg":  # which allows everything
+            sent["diet"] = asked.diet
+    if tool in TAKE_MAX_TOTAL and asked.max_total is not None:
+        sent["max_total"] = asked.max_total
+    if tool in TAKE_MAX_ETA and asked.max_eta is not None:
+        sent["max_eta_minutes"] = asked.max_eta
+    if tool == "search_restaurants":
+        _cap_price(sent, asked.max_total, active["max_total"])
     return sent
 
 
-def _cap(sent: dict, name: str, asked: int | None, active: int | None) -> None:
-    """The model's own number counts only if it is below the limit."""
-    limit = asked if active is None else active
-    value = sent.pop(name, None)
-    is_number = isinstance(value, int | float) and not isinstance(value, bool)
-    if is_number and (limit is None or value < limit):
-        sent[name] = value
-    elif is_number:
-        sent[name] = limit
-    elif asked is not None:
-        sent[name] = limit
+def _cap_price(sent: dict, asked: int | None, budget: int | None) -> None:
+    """One dish cannot cost more than the whole order may. The model can ask for less."""
+    price = sent.pop("max_price", None)
+    if not isinstance(price, int | float):
+        price = asked  # with only a profile budget, a search shows dearer dishes too
+    if price is not None:
+        sent["max_price"] = price if budget is None else min(price, budget)
 
 
 # --- After the call ---

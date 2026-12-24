@@ -4,6 +4,7 @@ A missed allergy is far worse than an extra restriction, so allergy reading lean
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from app.policy import DIETS
@@ -16,6 +17,7 @@ class Found:
     allergens: frozenset[str]
     diet: str | None
     unclear_allergy: bool = False  # an allergy was mentioned but no food we know: ask
+    unknown_food: bool = False  # the allergy names a food we cannot filter, such as sesame
 
 
 # --- Allergens ---
@@ -63,6 +65,12 @@ def _only_foods(text: str) -> bool:
     return not re.sub(rf"\b(?:{_ANY_FOOD})\b|{joins}", "", text)
 
 
+# "a sesame allergy", but not "an allergy", "my allergies" or "a bad allergy"
+_NAMED_ALLERGY = (
+    r"\b(?!(?:an?|any|my|the|this|that|some|food|have|has|got|with|and|or|bad|severe|serious|no"
+    r"|of|is|are|for|about|our|his|her|their|its|mild|strong)\b)\w+[\s-]+aller(?:gy|gies)\b"
+)
+
 # Words that can follow a list of foods without being one.
 _NOT_A_FOOD = {"please", "pls", "thanks", "ok", "only", "so", "also"}
 
@@ -77,6 +85,54 @@ def _partly_understood(text: str) -> bool:
             if not _named(item):
                 return True
     return False
+
+
+# "no allergies", "I'm not allergic to anything". Not if an exception can follow, such as
+# "no allergies but peanuts": then the words are read as an allergy, like before.
+_NO_ALLERGY = (
+    r"(?:\b(?:no|zero|without|not any|(?:don'?t|do not|haven'?t|have not) (?:have|got)(?: any| an)?)"
+    r" (?:(?:any|known|food|other) )*aller(?:gy|gies)(?: to anything)?"
+    r"|(?:\bnot|\bnever|n't) allergic(?: to (?:anything|any foods?))?"
+    r"|\ballergic to (?:nothing|none))\b"
+    r"(?![\s,-]*(?:to|but|just|only|except|other than|apart|besides|aside|bar)\b)"
+)
+# "something that suits my allergies" points at the ones we already have.
+_MY_ALLERGIES = (
+    r"\b(?:suits?|fits?|for|with|given|match(?:es)?|respects?|considering|remember|know|around)"
+    r" my (?:food )?aller(?:gy|gies)\b(?!\s*(?::|=|-|(?:are|is|to|include\w*)\b))"
+)
+
+
+def _without_no_allergy(text: str, allergies_known: bool) -> str:
+    text = re.sub(_NO_ALLERGY, " ", text)
+    return re.sub(_MY_ALLERGIES, " ", text) if allergies_known else text
+
+
+# "remove the paneer" is about a dish, if the cart has one with that name.
+_TAKE_OUT = r"\b(?:remove|skip|hold|swap|replace|change|not the)\b"
+# But "remove the paneer, I can't have it" is about the person.
+_ABOUT_THE_PERSON = (
+    r"\b(?:cant|cannot|can't|can not|sick|reaction|sensitive|avoid"
+    r"|(?:dont|don't|do not|never) (?:eat|have|take|like))\b"
+)
+
+
+def _without_cart_dishes(text: str, cart_dishes: Iterable[str]) -> str:
+    """Blank the foods that only say which dish to take out of the cart."""
+    if re.search(f"{_ALLERGY_WORD}|{_ABOUT_THE_PERSON}", text):
+        return text
+    names = " ".join(cart_dishes).lower()
+
+    def blank(food: re.Match) -> str:
+        in_cart = re.search(rf"\b{re.escape(food.group().removesuffix('s'))}", names)
+        return " " if in_cart else food.group()
+
+    # Up to the end of that part of the sentence, or the next negative word.
+    return re.sub(
+        rf"({_TAKE_OUT})((?:(?!{_NEGATIVE})[^,.;!?\n])*)",
+        lambda part: part.group(1) + re.sub(rf"\b(?:{_ANY_FOOD})\b", blank, part.group(2)),
+        text,
+    )
 
 
 def _allergens(text: str) -> set[str]:
@@ -200,21 +256,44 @@ def _time_and_money(text: str) -> tuple[int | None, int | None]:
     return min(amounts, default=None), min(times, default=None)
 
 
-def read_constraints(text: str) -> Found:
+def read_constraints(
+    text: str, cart_dishes: Iterable[str] = (), allergies_known: bool = False
+) -> Found:
+    """cart_dishes: names of the dishes in the cart. allergies_known: we already have some."""
     text = text.lower().replace("’", "'")  # phones type a curly apostrophe
     text = text.replace("peanutbutter", "peanut butter")
     # "nothing above 300" and "don't go over 300" are caps.
     text = re.sub(r"\b(?:nothing|don'?t go|do not go) (?:above|over)\b", "not above", text)
     max_total, max_eta = _time_and_money(text)
+    text = _without_no_allergy(text, allergies_known)
+    text = _without_cart_dishes(text, cart_dishes)
     allergens = _allergens(text)
+    partly_understood = _partly_understood(text)
     return Found(
         max_total=max_total,
         max_eta=max_eta,
         allergens=frozenset(allergens),
         diet=_diet(text),
-        unclear_allergy=_partly_understood(text)
+        unclear_allergy=partly_understood
         or (bool(re.search(_ALLERGY_WORD, text)) and not allergens),
+        unknown_food=partly_understood
+        or (not allergens and bool(re.search(_NAMED_ALLERGY, text))),
     )
+
+
+def read_allergy_answer(text: str, cart_dishes: Iterable[str] = ()) -> Found:
+    """The answer to "which food are you allergic to?". There "peanuts" alone is an allergy."""
+    lowered = text.lower().strip()
+    none = re.match(r"(?:no|none|nope|nothing|nahi)(?: of (?:these|those|them))?\s*(?:[,.!]|$)", lowered)
+    if none:
+        rest = lowered[none.end() :]
+        # "no, just peanuts" names one after all. "no, a paneer tikka please" is a new request.
+        if not _named(rest) or not _only_foods(re.sub(r"\b(?:just|only)\b", "", rest)):
+            return read_constraints(rest, cart_dishes)
+        text = rest
+    elif re.search(_NO_ALLERGY, lowered):
+        return read_constraints(text, cart_dishes)
+    return read_constraints(f"allergic to {text}", cart_dishes)
 
 
 # --- Yes ---
@@ -222,6 +301,7 @@ def read_constraints(text: str) -> Found:
 _YES = {
     "yes", "yes please", "confirm", "confirmed", "haan", "ha",
     "place it", "place the order", "yes place it",
+    "yes place the order", "yes confirm",
 }
 
 

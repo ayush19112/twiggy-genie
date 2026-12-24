@@ -8,6 +8,7 @@ Both providers offer the same API, so one client serves both. Checked on 2026-12
 
 import json
 import os
+import secrets
 from dataclasses import dataclass
 
 import httpx2
@@ -87,10 +88,12 @@ class Model:
         while True:
             provider = self.providers[0]
             response = await self._post(provider, messages, tools)
-            if response is not None and response.status_code == 200:
-                return _read_reply(response.json(), provider.model)
-
             status = response.status_code if response is not None else "no answer"
+            if status == 200:
+                try:
+                    return _read_reply(response.json(), provider.model)
+                except (ValueError, LookupError, TypeError, AttributeError):
+                    status = "unreadable answer"
             print(f"model {provider.model} failed: {status}")  # the body could hold user text
             if len(self.providers) == 1:
                 raise _error_for(response)
@@ -134,19 +137,17 @@ def _without_signatures(message: dict) -> dict:
 
 
 def _read_reply(body: dict, model: str) -> Reply:
+    """Raises an ordinary Python error if the body is not what the API promises."""
     message = body["choices"][0]["message"]
     text = (message.get("content") or "").replace("\x00", "")  # Postgres cannot store NUL
-    raw_calls = message.get("tool_calls") or []
+    read = [_read_call(call) for call in message.get("tool_calls") or []]
     sent_back = {"role": "assistant", "content": text}
-    if raw_calls:
-        sent_back["tool_calls"] = raw_calls
+    if read:
+        sent_back["tool_calls"] = [raw for _, raw in read]
     usage = body.get("usage") or {}
     return Reply(
         text=text,
-        tool_calls=[
-            ToolCall(call["id"], call["function"]["name"], _object(call["function"]["arguments"]))
-            for call in raw_calls
-        ],
+        tool_calls=[call for call, _ in read],
         message=sent_back,
         model=model,
         prompt_tokens=usage.get("prompt_tokens") or 0,
@@ -154,9 +155,20 @@ def _read_reply(body: dict, model: str) -> Reply:
     )
 
 
+def _read_call(raw: dict) -> tuple[ToolCall, dict]:
+    """The call, and the same call as we send it back: always with an id and valid arguments,
+    because a provider refuses the whole conversation otherwise."""
+    function = raw["function"]
+    written = function.get("arguments") or "{}"
+    arguments = _object(written)
+    call = ToolCall(raw.get("id") or f"call_{secrets.token_hex(6)}", function["name"], arguments)
+    function = {**function, "arguments": "{}" if arguments is None else written}
+    return call, {**raw, "id": call.id, "function": function}
+
+
 def _object(text: str) -> dict | None:
     try:
-        value = json.loads((text or "{}").replace("\\u0000", ""))
+        value = json.loads(text.replace("\\u0000", ""))
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None

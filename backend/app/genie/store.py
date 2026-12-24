@@ -5,13 +5,13 @@ locks the user's row, so holding it while waiting for /mcp would wait forever.
 """
 
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from app import commerce
-from app.constraints import is_yes, read_constraints
+from app.constraints import is_yes, read_allergy_answer, read_constraints
 from app.db import connect
 from app.models import User
 from app.policy import Restrictions
@@ -28,6 +28,7 @@ class Pending:
     confirmation_id: str | None = None  # only for "place"
     agreed_over_budget: bool = False
     items: list = field(default_factory=list)  # what the user saw
+    message_id: int = 0  # the user message it came from; a newer one closes the question
     pending_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
 
 
@@ -38,6 +39,7 @@ class Turn:
     user_id: int
     city: str
     chat_id: int
+    message_id: int
     token: str
     text: str
     said_yes_to: Pending | None  # the question this message says yes to
@@ -74,7 +76,7 @@ def list_chats(conn: psycopg.Connection, user: User) -> list[dict]:
 
 def read_chat(conn: psycopg.Connection, user: User, chat_id: int) -> dict | None:
     """For the browser: every message with its events, and the open question."""
-    chat = _chat(conn, user, chat_id)
+    chat = _chat(conn, user.id, chat_id)
     if chat is None:
         return None
     messages = [
@@ -84,7 +86,7 @@ def read_chat(conn: psycopg.Connection, user: User, chat_id: int) -> dict | None
             "events": row["content"].get("events", []),
             "created_at": row["created_at"],
         }
-        for row in _messages(conn, user, chat_id)
+        for row in _messages(conn, user.id, chat_id)
     ]
     pending = chat["pending"]
     return {
@@ -94,18 +96,18 @@ def read_chat(conn: psycopg.Connection, user: User, chat_id: int) -> dict | None
     }
 
 
-def _chat(conn: psycopg.Connection, user: User, chat_id: int, lock: str = "") -> dict | None:
+def _chat(conn: psycopg.Connection, user_id: int, chat_id: int, lock: str = "") -> dict | None:
     return conn.execute(
         f"SELECT pending FROM chats WHERE id = %s::numeric AND user_id = %s {lock}",
-        [chat_id, user.id],
+        [chat_id, user_id],
     ).fetchone()
 
 
-def _messages(conn: psycopg.Connection, user: User, chat_id: int) -> list[dict]:
+def _messages(conn: psycopg.Connection, user_id: int, chat_id: int) -> list[dict]:
     return conn.execute(
-        """SELECT role, content, created_at FROM messages
+        """SELECT id, role, content, created_at FROM messages
            WHERE chat_id = %s AND user_id = %s ORDER BY id""",
-        [chat_id, user.id],
+        [chat_id, user_id],
     ).fetchall()
 
 
@@ -125,21 +127,26 @@ def open_turn(
     pending_id is given when the user pressed Confirm on that question.
     """
     # Locked, so two messages at once cannot both answer the same question.
-    chat = _chat(conn, user, chat_id, lock="FOR UPDATE")
+    chat = _chat(conn, user.id, chat_id, lock="FOR UPDATE")
     if chat is None:
         return None
+    earlier = _messages(conn, user.id, chat_id)
     pending = Pending(**chat["pending"]) if chat["pending"] else None
+    last_said = max((row["id"] for row in earlier if row["role"] == "user"), default=0)
+    if pending and pending.message_id != last_said:  # the user has written something since
+        pending = None
     if pending_id is not None:
         if pending is None or pending.pending_id != pending_id or pending.ask == "allergy":
             raise NotOpen
-    # Answered or not, the question is closed now.
-    _write_pending(conn, user.id, chat_id, None)
-
     about_allergy = pending is not None and pending.ask == "allergy"
     yes = pending is not None and not about_allergy and (pending_id is not None or is_yes(text))
 
-    # "peanuts" as the answer to "allergic to what?" means "allergic to peanuts".
-    found = read_constraints(f"allergic to {text}" if about_allergy else text)
+    now = commerce.view_cart(conn, user)
+    dishes = [item.name for item in now.items]
+    if about_allergy:
+        found = read_allergy_answer(text, dishes)
+    else:
+        found = read_constraints(text, dishes, bool(now.active_restrictions.allergens))
     cart, asked = commerce.remember(
         conn,
         user,
@@ -149,19 +156,26 @@ def open_turn(
         max_eta=found.max_eta,
     )
     # Asked once. If the answer is still no food we know, we say that we cannot filter it.
+    ask_which = found.unclear_allergy and not about_allergy
     unfiltered = found.unclear_allergy and about_allergy
 
-    earlier = _messages(conn, user, chat_id)
-    _insert(conn, user.id, chat_id, "user", {"text": text, "unfiltered_allergy": unfiltered})
+    # A food we do not know is remembered even if the answer is then "none of those".
+    content = {"text": text, "unfiltered_allergy": unfiltered or found.unknown_food}
+    message_id = _insert(conn, user.id, chat_id, "user", content)
+    # The old question is closed, answered or not. The allergy question is opened here, with the
+    # message, so that even a very fast answer to it is read as one.
+    question = Pending(ask="allergy", message_id=message_id) if ask_which else None
+    _write_pending(conn, user.id, chat_id, question)
     seen = [row["content"]["dishes"] for row in earlier if row["content"].get("dishes")]
     return Turn(
         user_id=user.id,
         city=user.city,
         chat_id=chat_id,
+        message_id=message_id,
         token=token,
         text=text,
         said_yes_to=pending if yes else None,
-        ask_which_allergy=found.unclear_allergy and not about_allergy,
+        ask_which_allergy=ask_which,
         new_unfiltered_allergy=unfiltered,
         unfiltered_allergy=unfiltered
         or any(row["content"].get("unfiltered_allergy") for row in earlier),
@@ -180,10 +194,36 @@ def open_turn(
     )
 
 
-def save_pending(turn: Turn, pending: Pending) -> None:
-    """Called before the question is shown, so a fast yes always finds it."""
+def save_pending(turn: Turn, pending: Pending) -> bool:
+    """Called before the question is shown, so a fast yes always finds it.
+
+    False, and nothing is saved, if the user has written something newer: a later "yes" would
+    be an answer to that, not to this question.
+    """
     with connect() as conn:
+        # First lock, then look. As one statement it could miss a message that was being saved
+        # while it waited for the lock.
+        _chat(conn, turn.user_id, turn.chat_id, lock="FOR UPDATE")
+        if _newer_messages(conn, turn):
+            return False
+        pending = replace(pending, message_id=turn.message_id)
         _write_pending(conn, turn.user_id, turn.chat_id, pending)
+    return True
+
+
+def still_yes(turn: Turn) -> bool:
+    """False if the user has written anything but another yes since this yes."""
+    with connect() as conn:
+        return all(is_yes(text) for text in _newer_messages(conn, turn))
+
+
+def _newer_messages(conn: psycopg.Connection, turn: Turn) -> list[str]:
+    rows = conn.execute(
+        """SELECT content FROM messages
+           WHERE chat_id = %s AND user_id = %s AND role = 'user' AND id > %s""",
+        [turn.chat_id, turn.user_id, turn.message_id],
+    ).fetchall()
+    return [row["content"]["text"] for row in rows]
 
 
 def save_answer(turn: Turn, text: str, events: list[dict], dishes: list[str]) -> None:
@@ -210,8 +250,9 @@ def _write_pending(
 
 def _insert(
     conn: psycopg.Connection, user_id: int, chat_id: int, role: str, content: dict
-) -> None:
-    conn.execute(
-        "INSERT INTO messages (chat_id, user_id, role, content) VALUES (%s, %s, %s, %s)",
+) -> int:
+    return conn.execute(
+        """INSERT INTO messages (chat_id, user_id, role, content)
+           VALUES (%s, %s, %s, %s) RETURNING id""",
         [chat_id, user_id, role, Jsonb(content)],
-    )
+    ).fetchone()["id"]

@@ -29,6 +29,8 @@ WHICH_ALLERGY = (
     "and tree nuts. I cannot check dishes for anything else."
 )
 
+NEWER_MESSAGE = "You have written something new, so I left this order as it is. Nothing is ordered."
+
 # Why place_order refused, when showing the order again can help.
 ASK_AGAIN = {
     "confirmation_stale": "Your cart or address changed after I showed you the order, so I have "
@@ -57,7 +59,8 @@ async def _preview(tools: Tools, out: Out, **flags) -> dict:
 
 
 async def ask(turn: Turn, out: Out, preview: dict, said_yes: bool = False) -> bool:
-    """Show the preview and ask its question. False if the preview was refused.
+    """Show the preview and ask its question, which ends the turn. False if the preview was
+    refused, so there is nothing to ask.
 
     said_yes: the user has just said yes to this same cart.
     """
@@ -92,7 +95,9 @@ async def ask(turn: Turn, out: Out, preview: dict, said_yes: bool = False) -> bo
         agreed_over_budget=said_yes and kind == "high_value" and _is_over_limit(preview),
         items=preview["items"],
     )
-    await asyncio.to_thread(store.save_pending, turn, pending)
+    if not await asyncio.to_thread(store.save_pending, turn, pending):
+        out.say(NEWER_MESSAGE)
+        return True
     card = {name: value for name, value in preview.items() if name not in ("confirmation_id", "message")}
     out.send("preview", **card, ask=kind, pending_id=pending.pending_id)
     out.say(f"{question} {CANNOT_CHECK}" if turn.unfiltered_allergy else question)
@@ -126,6 +131,9 @@ async def answer_yes(turn: Turn, tools: Tools, out: Out, pending: Pending) -> No
 
 
 async def _place(turn: Turn, tools: Tools, out: Out, confirmation_id: str) -> None:
+    if not await asyncio.to_thread(store.still_yes, turn):
+        out.say(NEWER_MESSAGE)
+        return
     arguments = {"confirmation_id": confirmation_id}
     try:
         result = await run_tool(tools, out, "place_order", arguments, {})

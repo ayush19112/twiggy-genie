@@ -1,19 +1,26 @@
 """Genie, over HTTP, with a made-up model. The tools, the rules and the database are real."""
 
+import asyncio
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx2
 import pytest
 
-from app.genie import llm
+from app import auth
+from app.db import connect
+from app.genie import agent, confirm, llm, mcp_client, store
 from app.genie.agent import MAX_STEPS
 
 FLAGS = {"allow_over_budget", "acknowledge_high_value"}
 
 
 class FakeModel:
-    """Plays a list of replies: text, a list of (tool, arguments), or an error to raise."""
+    """Plays a list of replies: text, a list of (tool, arguments), or an error to raise.
+    A function in the list is run while the model "thinks", and the reply after it is given."""
 
     def __init__(self):
         self.replies = []
@@ -21,15 +28,40 @@ class FakeModel:
 
     async def complete(self, messages, tools):
         self.requests.append((json.loads(json.dumps(messages)), tools))
+        check_calls_are_answered(messages)
+        while callable(self.replies[0]):
+            await asyncio.to_thread(self.replies.pop(0))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
         text = reply if isinstance(reply, str) else ""
         calls = [] if text else [
-            llm.ToolCall(f"c{i}", name, arguments) for i, (name, arguments) in enumerate(reply)
+            llm.ToolCall(f"c{len(self.requests)}-{i}", name, arguments)
+            for i, (name, arguments) in enumerate(reply)
         ]
         message = {"role": "assistant", "content": text}
+        if calls:
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": json.dumps(call.arguments or {})},
+                }
+                for call in calls
+            ]
         return llm.Reply(text, calls, message, "fake", 100, 10)
+
+
+def check_calls_are_answered(messages):
+    """As the real APIs demand: each tool call is followed by its answer, in order."""
+    waiting = []
+    for message in messages:
+        if message["role"] == "tool":
+            assert message["tool_call_id"] == waiting.pop(0)
+        else:
+            assert waiting == [], "a tool call has no answer"
+            waiting = [call["id"] for call in message.get("tool_calls", [])]
+    assert waiting == [], "a tool call has no answer"
 
 
 @pytest.fixture
@@ -107,13 +139,78 @@ SIX = ("add_to_cart", {"dish_id": "D0001", "quantity": 6})  # ₹2058
 PREVIEW = ("preview_order", {})
 
 
+# --- A second message while the first is still being answered ---
+
+
+def test_a_preview_that_comes_after_a_newer_message_cannot_be_confirmed(genie):
+    chat = genie()
+
+    def stop():
+        read(chat.post("messages", {"text": "stop"}))
+
+    first = chat.say("a dosa", [ADD], stop, "Stopped.", [PREVIEW])
+    assert first.all("preview") == [] and first.names[-1] == "done"
+    assert chat.history()["pending"] is None
+    chat.say("yes", "What would you like?")
+    assert chat.orders() == []
+
+
+def test_stop_before_the_order_is_placed_stops_it(genie, model, monkeypatch):
+    chat = genie()
+    chat.say("six dosas", [SIX, PREVIEW])
+    chat.say("yes")
+    real = confirm._preview
+
+    async def slow(*arguments, **flags):
+        preview = await real(*arguments, **flags)
+        await asyncio.to_thread(lambda: read(chat.post("messages", {"text": "stop"})))
+        return preview
+
+    monkeypatch.setattr(confirm, "_preview", slow)
+    turn = chat.say("yes", "Stopped.")
+    assert turn.all("order_status") == [] and chat.orders() == []
+
+
+def test_a_question_older_than_a_newer_message_is_not_open(genie, test_database):
+    chat = genie()
+    [card] = chat.say("a dosa", [ADD, PREVIEW]).all("preview")
+    with connect("TEST_DATABASE_URL") as conn:  # as if the question had been written late
+        conn.execute(
+            """INSERT INTO messages (chat_id, user_id, role, content)
+               SELECT id, user_id, 'user', '{"text": "stop"}' FROM chats WHERE id = %s""",
+            [chat.id],
+        )
+    assert chat.confirm(card["pending_id"]).status_code == 409
+    chat.say("yes", "What would you like?")
+    assert chat.orders() == []
+
+
+def test_a_question_waits_for_a_message_that_is_being_saved(genie):
+    chat = genie()
+    token = chat.headers["Authorization"].removeprefix("Bearer ")
+    with connect("TEST_DATABASE_URL") as conn, ThreadPoolExecutor() as pool:
+        user = auth.user_for_token(conn, token)
+        turn = store.open_turn(conn, user, token, chat.id, "a dosa")
+        conn.commit()
+        store.open_turn(conn, user, token, chat.id, "stop")  # saved, but not committed yet
+        saving = pool.submit(store.save_pending, turn, store.Pending(ask="over_budget"))
+        time.sleep(3)
+        assert not saving.done()
+        conn.commit()
+        assert saving.result(timeout=30) is False
+    assert chat.history()["pending"] is None
+
+
+# --- Orders ---
+
+
 def test_place_order_and_the_flags_are_not_offered(genie, model):
     chat = genie()
     turn = chat.say("hello", "hi there")
     assert turn.text == "hi there"
     [(messages, tools)] = model.requests
     names = {tool["function"]["name"] for tool in tools}
-    assert "preview_order" in names and "place_order" not in names
+    assert "preview_order" in names and not names & {"place_order", "view_cart"}
     assert not any(flag in json.dumps(tools) for flag in FLAGS)
     assert messages[0]["role"] == "system" and messages[-1] == {"role": "user", "content": "hello"}
     assert turn.done["model_calls"] == 1 and turn.done["tool_calls"] == 0
@@ -242,7 +339,7 @@ def test_a_changed_cart_is_shown_again_not_ordered(genie):
 
 def test_what_the_user_said_overrides_the_model(genie):
     chat = genie()
-    loose = {"query": "rice", "exclude_allergens": [], "diet": "nonveg", "max_eta_minutes": 900}
+    loose = {"query": "rice", "exclude_allergens": [], "diet": "nonveg", "max_price": 900}
     turn = chat.say(
         "no peanuts, I am vegetarian, under 300, in 60 minutes",
         [("search_restaurants", loose), ("add_to_cart", {"dish_id": "D0010", "max_total": 9999})],
@@ -279,6 +376,49 @@ def test_an_allergy_we_cannot_filter_is_never_called_safe(genie, model):
     turn = chat.say("sesame", [ADD, PREVIEW])
     assert "cannot check" in turn.text.split("₹")[0]
     assert "cannot check" in turn.text.split("₹")[-1]  # again with the question
+
+
+def test_the_model_cannot_add_a_cap_or_a_diet(genie):
+    chat = genie()
+    made_up = {"dish_id": "D0001", "max_total": 100, "max_eta_minutes": 1, "diet": "jain"}
+    turn = chat.say("a dosa", [("add_to_cart", made_up), PREVIEW])
+    assert turn.all("tool_call")[0]["arguments"] == {"dish_id": "D0001"}
+    assert turn.all("preview")[0]["ask"] == "place"
+
+
+def test_taking_a_dish_out_does_not_save_an_allergy(genie):
+    data = Path(__file__).parents[2] / "data"
+    dishes = json.loads((data / "dishes.json").read_text(encoding="utf-8"))
+    shops = json.loads((data / "restaurants.json").read_text(encoding="utf-8"))
+    open_here = {s["id"] for s in shops if s["city"] == "Bengaluru" and s["is_open"]}
+    paneer = next(d for d in dishes if "Paneer" in d["name"] and d["restaurant_id"] in open_here)
+    chat = genie()
+    chat.say("a paneer dish", [("add_to_cart", {"dish_id": paneer["id"]})], "Added.")
+    out = ("add_to_cart", {"dish_id": paneer["id"], "quantity": 0, "mode": "set"})
+    turn = chat.say("remove the paneer", [out], "Removed.")
+    assert "exclude_allergens" not in turn.all("tool_call")[0]["arguments"]
+    cart = chat.cart()
+    assert cart["items"] == [] and cart["active_restrictions"]["allergens"] == []
+
+
+@pytest.mark.parametrize("answer", ["none", "no allergies"])
+def test_no_allergy_after_all(genie, answer):
+    chat = genie()
+    chat.say("a dosa, I have an allergy")
+    turn = chat.say(answer, [ADD, PREVIEW])
+    assert "cannot check" not in turn.text
+    assert chat.cart()["active_restrictions"]["allergens"] == []
+
+
+def test_none_of_the_seven_does_not_forget_sesame(genie):
+    chat = genie()
+    chat.say("a dosa, I'm allergic to sesame")
+    assert "cannot check" in chat.say("none of those", [ADD, PREVIEW]).text
+
+
+def test_my_allergies_uses_the_profile(genie):
+    chat = genie(allergens=["peanut"])
+    assert chat.say("a dosa that suits my allergies", "Sure.").text == "Sure."
 
 
 def test_an_instruction_in_a_tool_result_orders_nothing(genie, model, monkeypatch):
@@ -330,9 +470,15 @@ def test_the_context_has_the_cart_the_last_orders_and_the_dishes_seen(genie, mod
 
 
 def test_the_step_cap(genie, model):
-    turn = genie().say("hm", *[[("view_cart", {})]] * MAX_STEPS)
+    turn = genie().say("hm", *[[("track_order", {})]] * MAX_STEPS)
     assert turn.done["model_calls"] == MAX_STEPS
     assert "stopped" in turn.text
+
+
+def test_the_time_limit_of_a_turn(genie, monkeypatch):
+    monkeypatch.setattr(agent, "TURN_SECONDS", 5, raising=False)
+    turn = genie().say("a dosa", lambda: time.sleep(9))
+    assert "too long" in turn.text and turn.done["duration_ms"] < 9000
 
 
 def test_without_a_key(genie, monkeypatch):
@@ -354,15 +500,16 @@ def test_a_model_failure_is_told_to_the_user(genie):
 def test_unreachable_tools_are_told_to_the_user(genie, monkeypatch):
     chat = genie()
     monkeypatch.setenv("GENIE_MCP_URL", "http://127.0.0.1:9/mcp")
+    monkeypatch.setattr(mcp_client, "_listed", None)
     assert chat.say("a dosa").all("error")[0]["code"] == "tools_unavailable"
 
 
 def test_bad_tool_arguments_go_back_to_the_model(genie, model):
     turn = genie().say(
-        "vegan food", [("search_restaurants", {"diet": "vegan"}), ("get_menu", None)], "Sorry."
+        "food", [("search_restaurants", {"min_spice": 9}), ("get_menu", None)], "Sorry."
     )
     assert [r["status"] for r in turn.all("tool_result")] == ["error", "error"]
-    assert "jain" in model.requests[-1][0][-2]["content"]
+    assert "min_spice" in model.requests[-1][0][-2]["content"]
 
 
 def test_history_and_other_users(genie):

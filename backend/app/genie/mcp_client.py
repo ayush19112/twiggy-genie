@@ -9,7 +9,9 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp_types.version import LATEST_MODERN_VERSION
 
-TIMEOUT_SECONDS = 30
+TIMEOUT_SECONDS = 20
+
+_listed: list[dict] | None = None  # the tools are the same for everyone, so one list per process
 
 
 class ToolsDown(Exception):
@@ -31,14 +33,17 @@ class Tools:
         self._client = client
 
     async def list(self) -> list[dict]:
-        try:
-            tools = (await self._client.list_tools()).tools
-        except Exception as error:
-            raise _down(error) from None
-        return [
-            {"name": t.name, "description": t.description, "input_schema": t.input_schema}
-            for t in tools
-        ]
+        global _listed
+        if _listed is None:
+            try:
+                tools = (await self._client.list_tools()).tools
+            except Exception as error:
+                raise _down(error) from None
+            _listed = [
+                {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+                for t in tools
+            ]
+        return _listed
 
     async def call(self, name: str, arguments: dict) -> dict:
         """The tool's result. Bad arguments give status "error" and a message."""
@@ -64,7 +69,10 @@ async def connect(token: str) -> AsyncIterator[Tools]:
             transport = streamable_http_client(mcp_url(), http_client=http)
             # Naming the version skips the handshake. It is our own server, so we know what it
             # speaks.
-            async with Client(transport, mode=LATEST_MODERN_VERSION) as client:
+            # validate_tool_results would list the tools again after each new connection.
+            async with Client(
+                transport, mode=LATEST_MODERN_VERSION, validate_tool_results=False
+            ) as client:
                 yield Tools(client)
     except ExceptionGroup as group:
         # The SDK runs the transport in a task group, so a lost connection also comes out here.

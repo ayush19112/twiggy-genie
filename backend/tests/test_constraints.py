@@ -1,6 +1,6 @@
 import pytest
 
-from app.constraints import Found, is_yes, read_constraints
+from app.constraints import Found, is_yes, read_allergy_answer, read_constraints
 
 
 def allergens(text):
@@ -348,3 +348,110 @@ def test_other_symbols_are_not_yes(text):
 )
 def test_filler_and_numbers_are_not_unknown_foods(text, unclear):
     assert read_constraints(text).unclear_allergy is unclear
+
+
+CART = ("Paneer Tikka (Large)", "Egg Fried Rice", "Prawn Curry")
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("remove the paneer", set()),
+        ("skip the paneer tikka", set()),
+        ("not the paneer, the other one", set()),
+        ("hold the egg fried rice please", set()),
+        ("remove the prawns", set()),
+        ("swap the paneer for something less spicy, no nuts", {"peanut", "tree_nut"}),
+        ("remove the paneer, no peanuts", {"peanut"}),
+        ("remove the paneer and the peanuts", {"peanut"}),  # no peanut dish in the cart
+        ("remove the dairy", {"dairy"}),
+        # Still strict, whatever the cart has.
+        ("no paneer", {"dairy"}),
+        ("without egg", {"egg"}),
+        ("remove the paneer, I'm allergic to it", {"dairy"}),
+        ("remove the paneer. I can't have it", {"dairy"}),
+        ("remove the egg fried rice, no paneer", {"dairy"}),
+        ("not paneer", {"dairy"}),
+    ],
+)
+def test_taking_a_dish_out_of_the_cart_is_not_an_allergy(text, expected):
+    assert read_constraints(text, cart_dishes=CART).allergens == expected
+
+
+def test_without_that_dish_in_the_cart_it_stays_strict():
+    assert allergens("remove the paneer") == {"dairy"}
+    assert allergens("not the paneer, the other one") == {"dairy"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["no allergies", "I have no allergies", "no allergy to anything", "I'm not allergic to anything", "not allergic",
+     "a dosa, no allergies", "peanut chikki, no allergies", "I don't have any allergies",
+     "no known food allergies", "no food allergy. paneer tikka please", "allergic to nothing"],
+)
+def test_no_allergies_is_clear(text):
+    found = read_constraints(text)
+    assert (found.allergens, found.unclear_allergy) == (frozenset(), False)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("no allergies except peanuts", {"peanut"}),
+        ("no allergies but peanuts", {"peanut"}),
+        ("I'm not allergic to anything but peanuts", {"peanut"}),
+        ("not allergic to anything other than soy", {"soy"}),
+        ("no allergies apart from peanuts", {"peanut"}),
+        ("allergic to peanuts, no other allergies", {"peanut"}),
+        ("no allergies. no egg", {"egg"}),
+        ("I'm not allergic but my son is allergic to peanuts", {"peanut"}),
+    ],
+)
+def test_no_allergies_does_not_hide_one(text, expected):
+    found = read_constraints(text)
+    assert found.allergens == expected and not found.unclear_allergy
+
+
+def test_my_allergies_means_the_known_ones():
+    text = "something that suits my allergies"
+    assert read_constraints(text).unclear_allergy
+    assert not read_constraints(text, allergies_known=True).unclear_allergy
+    for text in ("my allergies are sesame", "I'm allergic to sesame, it suits my allergies"):
+        assert read_constraints(text, allergies_known=True).unclear_allergy
+
+
+@pytest.mark.parametrize(
+    "text, expected, unclear",
+    [
+        ("none", set(), False),
+        ("No.", set(), False),
+        ("nothing", set(), False),
+        ("none of those", set(), False),
+        ("no allergies", set(), False),
+        ("no, a paneer tikka please", set(), False),
+        ("peanuts", {"peanut"}, False),
+        ("I'm allergic to eggs", {"egg"}, False),
+        ("no peanuts", {"peanut"}, False),
+        ("no, just peanuts", {"peanut"}, False),
+        ("nothing but peanuts", {"peanut"}, False),
+        ("sesame", set(), True),
+        ("peanuts and sesame", {"peanut"}, True),
+    ],
+)
+def test_the_answer_to_which_allergy(text, expected, unclear):
+    found = read_allergy_answer(text)
+    assert (found.allergens, found.unclear_allergy) == (expected, unclear)
+
+
+@pytest.mark.parametrize(
+    "text, unknown",
+    [("allergic to sesame", True), ("I have a sesame allergy", True), ("I have an allergy", False),
+     ("I have a food allergy", False), ("allergic to peanuts", False), ("no allergies", False)],
+)
+def test_a_named_food_we_do_not_know(text, unknown):
+    assert read_constraints(text).unknown_food is unknown
+
+
+@pytest.mark.parametrize("text", ["yes place the order", "Yes, confirm"])
+def test_longer_yes(text):
+    assert is_yes(text)
