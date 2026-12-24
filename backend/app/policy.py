@@ -6,6 +6,7 @@ from app.models import Dish
 # Strictest first.
 DIETS = ("jain", "veg", "eggetarian", "nonveg")
 ALLERGENS = frozenset({"dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"})
+HIGH_VALUE = 2000  # rupees; an order above this needs an extra yes
 
 
 @dataclass(frozen=True)
@@ -65,3 +66,15 @@ def tighten(
         max_total=r.max_total if max_total is None else max_total,
         max_eta=r.max_eta if max_eta is None else max_eta,
     )
+
+
+def over_budget(total: int, r: Restrictions) -> bool:
+    return r.max_total is not None and total > r.max_total
+
+
+def too_slow(eta: int, r: Restrictions) -> bool:
+    return r.max_eta is not None and eta > r.max_eta
+
+
+def is_high_value(total: int) -> bool:
+    return total > HIGH_VALUE

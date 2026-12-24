@@ -1,7 +1,16 @@
 import pytest
 
 from app.models import Dish
-from app.policy import ALLERGENS, DIETS, Restrictions, blocked_reason, tighten
+from app.policy import (
+    ALLERGENS,
+    DIETS,
+    Restrictions,
+    blocked_reason,
+    is_high_value,
+    over_budget,
+    tighten,
+    too_slow,
+)
 
 
 def dish(veg_type="veg", jain_friendly=False, allergens=()):
@@ -104,3 +113,15 @@ def test_restrictions_copy_the_allergens_passed_in():
     passed.add("fish")
     assert r.allergens == frozenset({"dairy"})
     assert isinstance(r.allergens, frozenset)
+
+
+def test_limits_allow_the_exact_value():
+    r = rules(max_total=300, max_eta=30)
+    assert (over_budget(300, r), over_budget(301, r)) == (False, True)
+    assert (too_slow(30, r), too_slow(31, r)) == (False, True)
+    assert (is_high_value(2000), is_high_value(2001)) == (False, True)
+
+
+def test_no_limit_allows_anything():
+    assert not over_budget(10**9, rules())
+    assert not too_slow(10**9, rules())

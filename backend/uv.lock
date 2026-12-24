@@ -560,6 +560,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "mcp" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
 ]
 
 [package.dev-dependencies]
@@ -572,6 +573,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.4" },
     { name = "mcp", specifier = "==2.4.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.11" },
+    { name = "pydantic", specifier = ">=2.14.4" },
 ]
 
 [package.metadata.requires-dev]

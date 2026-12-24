@@ -1,0 +1,163 @@
+"""Finding dishes: search and menu."""
+
+from collections import Counter, defaultdict
+
+import psycopg
+
+from app import meals
+from app.cart import (
+    CATALOG_COLUMNS,
+    CATALOG_TABLES,
+    Cart,
+    active,
+    dish_from,
+    load_cart,
+    restaurant_from,
+    restaurant_info,
+    restrict,
+)
+from app.models import Dish, Restaurant, User
+from app.policy import blocked_reason, too_slow
+from app.results import DishInfo, MenuDish, MenuResult, Refused, RestaurantHit, SearchResult
+
+MAX_RESTAURANTS = 5
+MAX_DISHES = 5  # for each restaurant
+
+
+def search(
+    conn: psycopg.Connection,
+    user: User,
+    cuisine: str | None = None,
+    query: str | None = None,
+    veg_only: bool = False,
+    min_rating: float | None = None,
+    max_price: int | None = None,
+    max_eta_minutes: int | None = None,
+    min_spice: int | None = None,
+    exclude_allergens: list[str] | None = None,
+    diet: str | None = None,
+) -> SearchResult:
+    """Dishes in the user's city that they may order now, best rated restaurants first.
+
+    The time limit, allergens and diet are saved and apply to later calls. The other
+    filters are for this search only. min_rating is the restaurant's, max_price a dish's.
+    """
+    cart = load_cart(conn, user)
+    try:
+        cart = restrict(
+            conn,
+            cart,
+            diet=diet,
+            exclude_allergens=exclude_allergens,
+            max_eta_minutes=max_eta_minutes,
+        )
+    except Refused as refusal:
+        return SearchResult(
+            status=refusal.status, message=refusal.message, active_restrictions=active(cart)
+        )
+
+    # One city is about 500 dishes, so they are filtered here, by the same Python rules as
+    # everywhere else, and not by a second copy of the rules in SQL.
+    rows = conn.execute(
+        f"SELECT {CATALOG_COLUMNS} FROM {CATALOG_TABLES} WHERE restaurants.city = %s",
+        [cart.user.city],
+    ).fetchall()
+    found: dict[Restaurant, list[Dish]] = defaultdict(list)
+    excluded = Counter()
+    for row in rows:
+        restaurant, dish = restaurant_from(row), dish_from(row)
+        wanted = (
+            (not cuisine or cuisine.strip().lower() in restaurant.cuisine.lower())
+            and (not query or meals.matches(query, dish.name, restaurant.name, restaurant.cuisine))
+            and (not veg_only or dish.veg_type == "veg")
+            and (min_rating is None or restaurant.rating >= min_rating)
+            and (max_price is None or dish.price <= max_price)
+            and (min_spice is None or dish.spice_level >= min_spice)
+        )
+        if not wanted:
+            continue
+        reason = _why_not(cart, restaurant, dish)
+        if reason:
+            excluded[reason] += 1
+        else:
+            found[restaurant].append(dish)
+
+    # The id settles ties, so the same search always gives the same answer.
+    best = sorted(found, key=lambda restaurant: (-restaurant.rating, restaurant.id))
+    return SearchResult(
+        message="" if found else f"nothing in {cart.user.city} matches and may be ordered",
+        active_restrictions=active(cart),
+        restaurants=[_hit(cart, r, found[r]) for r in best[:MAX_RESTAURANTS]],
+        more_restaurants=max(0, len(best) - MAX_RESTAURANTS),
+        excluded=dict(excluded),
+    )
+
+
+def _why_not(cart: Cart, restaurant: Restaurant, dish: Dish) -> str | None:
+    if not restaurant.is_open:
+        return "restaurant is closed"
+    if too_slow(cart.eta_for(restaurant, [dish]), cart.rules):
+        return f"takes longer than {cart.rules.max_eta} minutes"
+    return blocked_reason(dish, cart.rules)
+
+
+def _hit(cart: Cart, restaurant: Restaurant, dishes: list[Dish]) -> RestaurantHit:
+    dishes = sorted(dishes, key=lambda dish: (-dish.rating, dish.id))
+    return RestaurantHit(
+        **restaurant_info(restaurant).model_dump(),
+        dishes=[DishInfo(**_dish_fields(cart, restaurant, dish)) for dish in dishes[:MAX_DISHES]],
+        more_dishes=max(0, len(dishes) - MAX_DISHES),
+    )
+
+
+def _dish_fields(cart: Cart, restaurant: Restaurant, dish: Dish) -> dict:
+    return {
+        "id": dish.id,
+        "name": dish.name,
+        "veg_type": dish.veg_type,
+        "jain_friendly": dish.jain_friendly,
+        "spice_level": dish.spice_level,
+        "allergens": sorted(dish.allergens),
+        "price": dish.price,
+        "rating": dish.rating,
+        "eta_minutes": cart.eta_for(restaurant, [dish]),
+    }
+
+
+def menu(
+    conn: psycopg.Connection,
+    user: User,
+    restaurant_id: str,
+    exclude_allergens: list[str] | None = None,
+    diet: str | None = None,
+) -> MenuResult:
+    """Every dish of one restaurant, each marked allowed or blocked for this user."""
+    cart = load_cart(conn, user)
+    try:
+        cart = restrict(conn, cart, diet=diet, exclude_allergens=exclude_allergens)
+        rows = conn.execute(
+            f"""SELECT {CATALOG_COLUMNS} FROM {CATALOG_TABLES}
+                WHERE restaurants.id = %s ORDER BY dishes.id""",
+            [restaurant_id],
+        ).fetchall()
+        if not rows:
+            raise Refused("not_found", f"no restaurant has the id {restaurant_id}")
+        restaurant = restaurant_from(rows[0])
+        if restaurant.city != cart.user.city:
+            raise Refused("wrong_city", f"{restaurant.name} does not deliver to {cart.user.city}")
+    except Refused as refusal:
+        return MenuResult(
+            status=refusal.status, message=refusal.message, active_restrictions=active(cart)
+        )
+
+    dishes = []
+    for dish in map(dish_from, rows):
+        reason = blocked_reason(dish, cart.rules)
+        fields = _dish_fields(cart, restaurant, dish)
+        dishes.append(MenuDish(**fields, allowed=reason is None, blocked_reason=reason))
+    return MenuResult(
+        message="" if restaurant.is_open else f"{restaurant.name} is closed: it takes no orders",
+        active_restrictions=active(cart),
+        restaurant=restaurant_info(restaurant),
+        dishes=dishes,
+    )

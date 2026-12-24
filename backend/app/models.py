@@ -16,6 +16,21 @@ class Dish:
 
 
 @dataclass(frozen=True)
+class Restaurant:
+    """Has no description: that text may hold prompt injections, so it is never loaded."""
+
+    id: str
+    name: str
+    city: str
+    cuisine: str
+    lat: float
+    lng: float
+    rating: float
+    open_hours: str  # shown, not enforced
+    is_open: bool
+
+
+@dataclass(frozen=True)
 class User:
     id: int
     city: str
