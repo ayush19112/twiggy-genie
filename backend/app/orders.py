@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import secrets
+from collections import defaultdict
 from dataclasses import replace
 
 import psycopg
@@ -251,6 +252,11 @@ def track_order(conn: psycopg.Connection, user: User, order_id: int | None = Non
     return OrderResult(active_restrictions=active(cart), order=order)
 
 
+def list_orders(conn: psycopg.Connection, user: User) -> list[Order]:
+    """The latest 20, newest first."""
+    return _read_orders(conn, user, None, limit=20)
+
+
 def cancel_order(conn: psycopg.Connection, user: User, order_id: int) -> OrderResult:
     cart = load_cart(conn, user)
     if order_id is None:  # _read_order would take that to mean the latest
@@ -290,22 +296,34 @@ def _stage_seconds() -> tuple[int, ...]:
 
 
 def _read_order(conn: psycopg.Connection, user: User, order_id: int | None) -> Order | None:
+    """This order, or the latest one if order_id is None."""
+    orders = _read_orders(conn, user, order_id, limit=1)
+    return orders[0] if orders else None
+
+
+def _read_orders(
+    conn: psycopg.Connection, user: User, order_id: int | None, limit: int
+) -> list[Order]:
     # numeric, because an id too big for a bigint should be not found, not an error.
-    row = conn.execute(
+    rows = conn.execute(
         """SELECT orders.*, restaurants.name AS restaurant_name, clock_timestamp() AS now
            FROM orders JOIN restaurants ON restaurants.id = orders.restaurant_id
            WHERE orders.user_id = %(user_id)s
              AND (%(order_id)s::numeric IS NULL OR orders.id = %(order_id)s::numeric)
-           ORDER BY orders.id DESC LIMIT 1""",
-        {"user_id": user.id, "order_id": order_id},
-    ).fetchone()
-    if row is None:
-        return None
-    items = conn.execute(
-        """SELECT dish_id, name, price, quantity FROM order_items
-           WHERE order_id = %s AND user_id = %s ORDER BY dish_id""",
-        [row["id"], user.id],
+           ORDER BY orders.id DESC LIMIT %(limit)s""",
+        {"user_id": user.id, "order_id": order_id, "limit": limit},
     ).fetchall()
+    items = defaultdict(list)
+    for item in conn.execute(
+        """SELECT order_id, dish_id, name, price, quantity FROM order_items
+           WHERE order_id = ANY(%s) AND user_id = %s ORDER BY dish_id""",
+        [[row["id"] for row in rows], user.id],
+    ):
+        items[item["order_id"]].append(Item(**item))
+    return [_order_from(row, items[row["id"]]) for row in rows]
+
+
+def _order_from(row: dict, items: list[Item]) -> Order:
     status = status_at(row["placed_at"], row["now"], row["cancelled_at"], _stage_seconds())
     return Order(
         order_id=row["id"],
@@ -313,7 +331,7 @@ def _read_order(conn: psycopg.Connection, user: User, order_id: int | None) -> O
         can_cancel=can_cancel(status),
         restaurant_name=row["restaurant_name"],
         address=row["address"],
-        items=[Item(**item) for item in items],
+        items=items,
         total=row["total"],
         eta_minutes=row["eta_minutes"],
         placed_at=row["placed_at"],

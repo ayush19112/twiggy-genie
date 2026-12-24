@@ -1,11 +1,16 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Literal
 
 from app.models import Dish
 
 # Strictest first.
 DIETS = ("jain", "veg", "eggetarian", "nonveg")
 ALLERGENS = frozenset({"dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"})
+# The same values as types, so REST and MCP clients see the allowed ones in the schema.
+Diet = Literal[*DIETS]
+Allergen = Literal[*sorted(ALLERGENS)]
+
 HIGH_VALUE = 2000  # rupees; an order above this needs an extra yes
 
 

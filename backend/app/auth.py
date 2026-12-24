@@ -57,7 +57,8 @@ def _clean_email(email: str) -> str:
     return email.strip().lower()
 
 
-def create_user(conn: psycopg.Connection, profile: Profile) -> int:
+def _checked(conn: psycopg.Connection, profile: Profile) -> dict:
+    """The profile's columns, or ValueError."""
     # Restrictions raises ValueError for an unknown diet or allergen.
     rules = Restrictions(profile.diet, frozenset(profile.allergens), profile.budget, None)
     if profile.budget is not None and not 1 <= profile.budget <= MAX_BUDGET:
@@ -70,7 +71,19 @@ def create_user(conn: psycopg.Connection, profile: Profile) -> int:
     ).fetchone()
     if centre["lat"] is None:  # no restaurants there
         raise ValueError(f"unknown city: {profile.city}")
+    return {
+        "city": profile.city,
+        "address": profile.address,
+        "lat": centre["lat"],
+        "lng": centre["lng"],
+        "diet": rules.diet,
+        "allergens": sorted(rules.allergens),
+        "budget": profile.budget,
+    }
 
+
+def create_user(conn: psycopg.Connection, profile: Profile) -> int:
+    columns = _checked(conn, profile)
     email = password_hash = None
     if profile.email is not None:
         email = _clean_email(profile.email)
@@ -82,24 +95,26 @@ def create_user(conn: psycopg.Connection, profile: Profile) -> int:
 
     row = conn.execute(
         """INSERT INTO users (email, password_hash, city, address, lat, lng, diet, allergens, budget)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+           VALUES (%(email)s, %(password_hash)s, %(city)s, %(address)s, %(lat)s, %(lng)s,
+                   %(diet)s, %(allergens)s, %(budget)s)
            ON CONFLICT (email) DO NOTHING
            RETURNING id""",
-        [
-            email,
-            password_hash,
-            profile.city,
-            profile.address,
-            centre["lat"],
-            centre["lng"],
-            rules.diet,
-            sorted(rules.allergens),
-            profile.budget,
-        ],
+        {**columns, "email": email, "password_hash": password_hash},
     ).fetchone()
     if row is None:
         raise ValueError("email is already registered")
     return row["id"]
+
+
+def update_profile(conn: psycopg.Connection, user_id: int, profile: Profile) -> None:
+    """Replace everything but the email and password. The rules are checked again at place_order,
+    so a preview made before this cannot get round a new allergy, city or address."""
+    conn.execute(
+        """UPDATE users SET city = %(city)s, address = %(address)s, lat = %(lat)s, lng = %(lng)s,
+               diet = %(diet)s, allergens = %(allergens)s, budget = %(budget)s
+           WHERE id = %(id)s""",
+        {**_checked(conn, profile), "id": user_id},
+    )
 
 
 def login(conn: psycopg.Connection, email: str, password: str) -> int | None:
@@ -127,6 +142,10 @@ def issue_token(conn: psycopg.Connection, user_id: int) -> str:
         "INSERT INTO tokens (token_hash, user_id) VALUES (%s, %s)", [_token_hash(token), user_id]
     )
     return token
+
+
+def delete_token(conn: psycopg.Connection, token: str) -> None:
+    conn.execute("DELETE FROM tokens WHERE token_hash = %s", [_token_hash(token)])
 
 
 def user_for_token(conn: psycopg.Connection, token: str) -> User | None:

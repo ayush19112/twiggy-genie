@@ -1,9 +1,12 @@
 """Database tests use TEST_DATABASE_URL only. The main database's URL is never read here."""
 
 import os
+import time
 from pathlib import Path
+from threading import Thread
 
 import pytest
+import uvicorn
 from psycopg.conninfo import conninfo_to_dict
 
 from app.db import connect
@@ -57,3 +60,32 @@ def conn(shared_conn):
     """Whatever a test writes is rolled back."""
     yield shared_conn
     shared_conn.rollback()
+
+
+@pytest.fixture(scope="session")
+def server(test_database):
+    """The whole app on a real local port, against the test database. Gives its URL.
+
+    One for the run, because the MCP session manager can start only once. The requests commit,
+    so the users they made are removed at the end.
+    """
+    from app.main import app
+
+    with connect(NAME) as conn:
+        last_id = conn.execute("SELECT coalesce(max(id), 0) AS id FROM users").fetchone()["id"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("DATABASE_URL", os.environ[NAME])
+        web = uvicorn.Server(uvicorn.Config(app, port=0, log_level="warning"))
+        thread = Thread(target=web.run)
+        thread.start()
+        while not web.started and thread.is_alive():
+            time.sleep(0.05)
+        yield f"http://127.0.0.1:{web.servers[0].sockets[0].getsockname()[1]}"
+        web.should_exit = True
+        thread.join()
+
+    with connect(NAME) as conn:
+        for table in ("order_items", "orders", "confirmations", "cart_items", "carts", "tokens"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id > %s", [last_id])
+        conn.execute("DELETE FROM users WHERE id > %s", [last_id])

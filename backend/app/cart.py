@@ -291,6 +291,17 @@ def view_cart(conn: psycopg.Connection, user: User) -> CartResult:
     return CartResult(**cart_fields(load_cart(conn, user)))
 
 
+def clear_restrictions(conn: psycopg.Connection, user: User) -> CartResult:
+    """Forget what the user asked for on top of their profile. The items stay.
+
+    For the user's own click only, so it is not an MCP tool: a model must not loosen a rule.
+    """
+    cart = load_cart(conn, user)
+    void_confirmation(conn, cart.user)
+    conn.execute("DELETE FROM carts WHERE user_id = %s", [cart.user.id])
+    return CartResult(**cart_fields(replace(cart, asked=NOTHING_ASKED)))
+
+
 # --- Output ---
 
 
