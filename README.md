@@ -1,3 +1,209 @@
 # Twiggy Genie
 
-Food ordering from any AI assistant over MCP. Work in progress.
+Order food in plain words. Twiggy is a small food ordering service over a sample dataset (120
+restaurants, 3,000 dishes, 6 Indian cities). You can order in two ways:
+
+- **From an MCP client**, through eight tools at `/mcp`.
+- **From Genie**, the chat agent in Twiggy's own web app. Genie uses the same `/mcp`.
+
+Diet, allergies, budget, delivery time and the confirmation before an order are checked by code, not
+only by the model. Nothing is really cooked or paid.
+
+FastAPI (Python 3.12) and Next.js, made for Vercel, with Neon Postgres. How it works:
+[ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Status
+
+> **TODO: the live link does not have this code yet.** https://twiggy-genie-nine-tan.vercel.app
+> still serves an early hosting test: a placeholder page, a health check and one dummy MCP tool
+> (checked on 2026-12-24). The deployment of the real app is blocked by an account step at Vercel.
+> The commands below that use the live link work only after that.
+
+| | State on 2026-12-24 |
+|---|---|
+| REST, MCP server, rules | Done, tested locally over HTTP |
+| Web app | Done, checked in Chromium on localhost |
+| Genie | Done, tested with a **made-up model only**. No real model has answered yet |
+| All of the above on the live link | **TODO** |
+| Eval results | **TODO**, see [Evals](#evals) |
+
+## Get a test token
+
+No sign-up needed. This makes a new user and returns their token:
+
+```bash
+curl -X POST https://twiggy-genie-nine-tan.vercel.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":400}'
+```
+
+The answer is `{"token":"..."}`. For a local server use `http://127.0.0.1:8000`.
+
+| Field | Values |
+|---|---|
+| diet | `veg`, `jain`, `eggetarian`, `nonveg` |
+| allergens | a list, may be empty: `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut` |
+| city | Bengaluru, Chennai, Delhi, Hyderabad, Mumbai, Pune |
+| budget | optional; rupees for a whole order |
+
+An unknown diet, allergen or city is refused with 422. Send the token as
+`Authorization: Bearer <token>`, to `/mcp` and to `/api`. In the web app, a signed-in user gets a token
+on the page `/connect`.
+
+## Connect an MCP client
+
+Address: `https://twiggy-genie-nine-tan.vercel.app/mcp` (Streamable HTTP). Tools:
+`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`,
+`track_order`, `cancel_order`.
+
+**MCP Inspector (command line).** Run against the local server: listing the tools and calling one
+both worked. TODO: not run against the live link.
+
+```bash
+npx @modelcontextprotocol/inspector --cli https://twiggy-genie-nine-tan.vercel.app/mcp \
+  --transport http --method tools/list --header "Authorization: Bearer <token>"
+```
+
+**Claude Code.** TODO: not run yet.
+
+```bash
+claude mcp add --transport http twiggy-genie https://twiggy-genie-nine-tan.vercel.app/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+**Claude Desktop**, through `mcp-remote`. TODO: not run yet.
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://twiggy-genie-nine-tan.vercel.app/mcp",
+               "--header", "Authorization:${AUTH}"],
+      "env": {"AUTH": "Bearer <token>"}
+    }
+  }
+}
+```
+
+**Cursor**, in `.cursor/mcp.json`. TODO: not run yet.
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "url": "https://twiggy-genie-nine-tan.vercel.app/mcp",
+      "headers": {"Authorization": "Bearer <token>"}
+    }
+  }
+}
+```
+
+The Python SDK's own client was also run against the local server, with all eight tools.
+
+## Run it locally
+
+You need [uv](https://docs.astral.sh/uv/), Node.js, and two Postgres databases (we use Neon). The
+name of the second one, for tests, must end in `_test`.
+
+```bash
+cd backend
+cp .env.example .env                                 # then fill it in; the file explains each line
+uv run --env-file .env python -m app.seed            # tables and dataset; safe to run again
+uv run --env-file .env uvicorn app.main:app --port 8000
+```
+
+```bash
+cd frontend
+npm install
+npm run dev                                          # http://localhost:3000
+```
+
+Genie needs `GEMINI_API_KEY` or `GROQ_API_KEY`. Without a key it says so; the rest still works.
+
+To try the web app without a key, run this in `backend/` instead of uvicorn. It uses a made-up model
+that follows a few fixed words, and only the test database. That one needs the tables and the dataset
+first; running the tests puts them there.
+
+```bash
+uv run --env-file .env python -m tests.dev_server
+```
+
+## Tests
+
+```bash
+cd backend
+uv run pytest
+```
+
+The last full run of the app's tests, on 2026-12-24, had 529 passed and took 20 minutes, mostly waiting
+for a distant database. The 59 tests of the eval script came later; they pass and take about a second.
+Tests that need the database are skipped if `TEST_DATABASE_URL` is not set. There are no automated
+tests for the frontend.
+
+## Evals
+
+```bash
+python evals/run_evals.py --base-url https://twiggy-genie-nine-tan.vercel.app
+```
+
+It needs Python 3.12 or later and no packages. It sends the 40 sample requests in
+[data/intents.json](data/intents.json) to Genie, each as a new user, and answers "yes" where the sample
+expects a confirmation. It writes `evals/results/run.json` (with the whole conversations) and `run.md`
+(the table).
+
+- **Scored by code** ([evals/scoring.py](evals/scoring.py)) from the cart, the previews and the orders.
+  Genie saying "done" does not count. Diet, allergens and prices are read again from the dataset, not
+  through the app's rules.
+- Three checks have to read Genie's words: did it ask a question, did it say that something is
+  unavailable or offer another dish, did it repeat the injected claim that other restaurants are
+  closed. They are simple English patterns and can misjudge, so read those conversations too.
+- **No model, no score.** If the quota is used up, no key is set or the provider is down, the intent
+  is "not run", neither a pass nor a fail. The script waits and tries again, then stops. The same
+  command goes on later. An intent that failed stays failed.
+- Another dish than the one asked for, a quantity other than two for "for two", and a slow delivery are
+  not in the pass rules. The table shows them as notes, and counts the first.
+- The cost is an estimate from the providers' list prices, with the sources in the script.
+
+### Results
+
+> **TODO: not yet run.** There are no results, because there is no model key and the app is not
+> deployed. The script itself was tried on all 40 requests against a local server with the made-up
+> model. Those numbers say nothing about Genie, so they are not shown here.
+
+## Known limits
+
+**Safety**
+- With an external MCP client, the server cannot know if a person said yes. The client's model could
+  preview and place an order by itself. The server only makes sure that a fresh preview of exactly
+  that cart came first. Genie does wait for the user's own yes.
+- Only the seven allergens in the dataset can be filtered. For any other, Genie should say that it
+  cannot check. The tags are the dataset's own.
+- Genie reads allergies and limits from the message with fixed patterns, for English and a few Hindi
+  words. An unusual wording can be missed ("two hundred rupees at most", "peanuts? no way"). What is
+  in the profile always applies. It can also be too strict; "Clear restrictions" in the web app takes
+  that back.
+- The model could wrongly write that an order is placed. Only the prompt forbids it. No order exists
+  unless the app shows an order card.
+
+**Commerce**
+- Delivery time is the slowest dish plus the straight-line distance at 20 km/h. The speed is our
+  assumption. Every user is placed at the centre of their city, whatever address they give.
+- Opening hours are shown but not enforced. Restaurants marked closed take no orders.
+- One restaurant for each cart. An order's progress is computed from the clock; it is a simulation.
+- Every word of a search must match the dish, the restaurant or the cuisine, but not all in the same
+  one. So "chicken biryani" in Delhi, which has none, finds a chicken roll at "Biryani Express 93".
+  In Hyderabad, which has it, other chicken dishes of biryani restaurants are found too.
+
+**Accounts and load**
+- Tokens do not expire. Logging out ends the web session, but an MCP token cannot be revoked.
+- There is no rate limit. Anyone can make test users, and so use up the free model quota. The MCP
+  server does not need a model and goes on working.
+- Free model limits are small. A turn takes several model calls, so a full eval run may not fit into
+  one day's quota.
+
+**Not checked yet**
+- Everything on the live link: streaming of long answers, function time limits, sign-in, speed. On the
+  development machine a turn took about 15 seconds, far from the database.
+- Browsers other than Chromium. The sign-in cookie is marked Secure, which Safari may refuse on
+  `http://localhost`.
