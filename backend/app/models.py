@@ -13,3 +13,15 @@ class Dish:
     price: int  # rupees
     prep_minutes: int
     rating: float
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    city: str
+    address: str
+    lat: float
+    lng: float
+    diet: str
+    allergens: frozenset[str]
+    budget: int | None  # rupees; None means no cap
