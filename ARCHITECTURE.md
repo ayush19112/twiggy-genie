@@ -88,13 +88,13 @@ job is needed. Only a cancellation is stored.
 | Diet and allergens | `policy.blocked_reason`; through `cart.check_dish` at add, preview and place |
 | Closed restaurant, other city | `cart.check_dish`; search leaves them out |
 | Limits read from chat reach every call | `constraints.py` reads them, `cart.remember` saves them, `tools.enforce` adds them |
-| Diet and allergens only get stricter | `policy.tighten`. A new price or time cap replaces the old one |
+| Diet and allergens only get stricter | `policy.tighten`. A new price or time cap replaces the old one, also a higher one |
 | They stay until an order is placed | `cart.empty_cart`, called only by `place_order`. The user can also clear them, by REST only |
 | Order cap and time limit | `orders.py`, at preview and again at place |
-| Above ₹2,000 | `orders._check_extra_yeses`; two questions in `genie/confirm.py` |
+| Above ₹2,000 | `orders._check_extra_yeses`; two questions in `genie/confirm.py`, the second only for the cart and address that were shown |
 | No order without a preview | `orders.place_order` and `_valid_confirmation` |
 | No order without the user's yes, in Genie | `genie/confirm.py`, `constraints.is_yes`; `place_order` is hidden in `genie/tools.py` and refused in `genie/agent.py` |
-| Cancel only if the message has the word "cancel", in Genie | `agent._run_call` |
+| Cancel only if the message has the word "cancel", and not "don't cancel", in Genie | `agent._asks_to_cancel` |
 | Text injected in restaurant descriptions | `models.Restaurant` has no description, and the queries select only its fields. No tool returns it, so no model sees it |
 | A misspelt tool argument | an error, not ignored: `mcp_server.py` |
 | Another user's data | the token decides the user; no tool or route takes a user id |
@@ -118,10 +118,13 @@ call.
 
 **The honest limit.** The server sees tool calls, not people. The model of an external MCP client can
 call `preview_order` and then `place_order` without asking anyone, and it can set the two flags after
-the refusal. What the server guarantees there is a fresh preview of exactly this cart, with every rule
-checked. The tool descriptions ask for a yes, and `place_order` carries a "destructive" hint that a
+the refusal. It can also raise the cap itself, without any refusal, by sending a higher `max_total`: a cap
+stated for an order replaces the profile's budget, as the spec asks, and the server cannot know who
+stated it. The preview then only warns that the total is above the profile's budget. What the server
+guarantees there is a fresh preview of exactly this cart, with diet, allergens, closed restaurants, city
+and the caps in force checked. The tool descriptions ask for a yes, and `place_order` carries a "destructive" hint that a
 client may use to ask the user. Neither is enforced. In Genie it is: its model never gets
-`place_order`, the flags or the id.
+`place_order`, the flags, the caps or the id.
 
 ## Ask or act
 

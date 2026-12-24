@@ -110,7 +110,8 @@ def search_restaurants(
         str | None,
         Field(
             description="Dish, restaurant or cuisine name, or breakfast, lunch, dinner, dessert. "
-            "Every word must match, so keep it short."
+            "One kind of name at a time, and short: every word must match. For a dish of one "
+            "cuisine, put the cuisine in cuisine. Dish names win over the other two."
         ),
     ] = None,
     cuisine: Annotated[

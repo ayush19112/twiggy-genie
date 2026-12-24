@@ -63,13 +63,16 @@ def search(
         f"SELECT {CATALOG_COLUMNS} FROM {CATALOG_TABLES} WHERE restaurants.city = %s",
         [cart.user.city],
     ).fetchall()
+    in_city = [(restaurant_from(row), dish_from(row)) for row in rows]
+    # Before any other filter, so a blocked prawn curry is reported as excluded, and not
+    # replaced by whatever a restaurant with "prawn" in its name sells.
+    named = _matching(query, in_city) if query else in_city
+
     found: dict[Restaurant, list[Dish]] = defaultdict(list)
     excluded = Counter()
-    for row in rows:
-        restaurant, dish = restaurant_from(row), dish_from(row)
+    for restaurant, dish in named:
         wanted = (
             (not cuisine or cuisine.strip().lower() in restaurant.cuisine.lower())
-            and (not query or meals.matches(query, dish.name, restaurant.name, restaurant.cuisine))
             and (not veg_only or dish.veg_type == "veg")
             and (min_rating is None or restaurant.rating >= min_rating)
             and (max_price is None or dish.price <= max_price)
@@ -85,13 +88,29 @@ def search(
 
     # The id settles ties, so the same search always gives the same answer.
     best = sorted(found, key=lambda restaurant: (-restaurant.rating, restaurant.id))
+    message = "" if found else f"nothing in {cart.user.city} matches and may be ordered"
+    if not named and (words := meals.filter_words(query or "")):
+        message += (
+            f"; leave {', '.join(words)} out of query and use diet, min_spice or "
+            "exclude_allergens for that"
+        )
     return SearchResult(
-        message="" if found else f"nothing in {cart.user.city} matches and may be ordered",
+        message=message,
         active_restrictions=active(cart),
         restaurants=[_hit(cart, r, found[r]) for r in best[:MAX_RESTAURANTS]],
         more_restaurants=max(0, len(best) - MAX_RESTAURANTS),
         excluded=dict(excluded),
     )
+
+
+def _matching(
+    query: str, dishes: list[tuple[Restaurant, Dish]]
+) -> list[tuple[Restaurant, Dish]]:
+    """The dishes with that name. Only if the city has none: by restaurant name or cuisine."""
+    by_name = [(r, dish) for r, dish in dishes if meals.matches_name(query, dish.name)]
+    return by_name or [
+        (r, dish) for r, dish in dishes if meals.matches(query, dish.name, r.name, r.cuisine)
+    ]
 
 
 def _wrong_city(cart: Cart, restaurant: Restaurant) -> str | None:

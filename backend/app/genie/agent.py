@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable
 
@@ -15,13 +16,20 @@ MAX_STEPS = 8  # model calls in one turn
 MAX_CALLS_PER_STEP = 5
 TURN_SECONDS = 50
 
+# "don't cancel", "do not want to cancel", "don't want my order cancelled"
+_DO_NOT_CANCEL = (
+    r"\b(?:don'?t|didn'?t|not|never|no need)\s+"
+    r"(?:(?:want|ask|mean|to|you|please|ever|just|yet|it|my|this|the|order)\s+)*cancel\w*"
+)
+
 _running: set[asyncio.Task] = set()  # asyncio itself keeps only a weak reference
 
 
 async def run_turn(turn: Turn, model: llm.Model | None) -> AsyncIterator[Event]:
     """The events of the answer. The last one is always "done".
 
-    The work is its own task, so a closed browser tab does not stop it half way in an order.
+    The work is its own task, so a closed browser tab should not stop it half way in an order.
+    Not tested on Vercel, which may end the function when the browser goes away.
     """
     out = Out()
     task = asyncio.create_task(_work(turn, model, out))
@@ -127,6 +135,11 @@ async def _loop(turn: Turn, model: llm.Model, mcp: Tools, out: Out) -> None:
     out.say("I stopped here because this took too many steps. Tell me how you want to go on.")
 
 
+def _asks_to_cancel(text: str) -> bool:
+    text = text.lower().replace("’", "'")  # phones type a curly apostrophe
+    return "cancel" in re.sub(_DO_NOT_CANCEL, " ", text)
+
+
 def _refusal(message: str) -> dict:
     return {"status": "not_available", "message": message}
 
@@ -142,7 +155,7 @@ async def _run_call(
         refused = _refusal("the cart is in your instructions, and in each add_to_cart result")
     elif call.name in tools.HIDDEN_TOOLS:
         refused = _refusal("only the app places orders, after the user's yes to preview_order")
-    elif call.name == "cancel_order" and "cancel" not in turn.text.lower():
+    elif call.name == "cancel_order" and not _asks_to_cancel(turn.text):
         refused = _refusal('the user must ask for it with the word "cancel"')
     if refused:
         out.send("tool_result", id=call.id, name=call.name, status=refused["status"], result=refused)

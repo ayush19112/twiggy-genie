@@ -31,10 +31,29 @@ _MEAL_WORDS = {
 # Words that say nothing about which dish.
 _FILLER = {"food", "something", "light", "a", "the"}
 
+# Words that belong in another argument of the search, not in the query.
+_FILTER_WORDS = {"vegetarian", "vegan", "veg", "nonveg", "eggetarian", "jain", "spicy", "mild", "free"}
+
+
+def filter_words(query: str) -> list[str]:
+    """The words of the query that are a diet, a taste or an allergy, not a name."""
+    words = re.findall(r"\w+", query.lower())
+    return [word for word in words if word.removesuffix("s") in _FILTER_WORDS]
+
+
+def matches_name(query: str, dish_name: str) -> bool:
+    return _fits(query, dish_name, dish_name)
+
 
 def matches(query: str, dish_name: str, restaurant_name: str, cuisine: str) -> bool:
-    """Every word of the query must fit: a meal word by its rule, any other word by text."""
-    text = f"{dish_name} {restaurant_name} {cuisine}".lower()
+    """All words must fit in one field, so "chicken biryani" does not find a chicken roll
+    at "Biryani Express"."""
+    return any(_fits(query, dish_name, field) for field in (dish_name, restaurant_name, cuisine))
+
+
+def _fits(query: str, dish_name: str, field: str) -> bool:
+    """Every word must fit: a meal word by its rule for the dish, any other if it is in field."""
+    text = field.lower()
     for word in re.findall(r"\w+", query.lower()):  # \w+ drops punctuation
         if word in _FILLER:
             continue

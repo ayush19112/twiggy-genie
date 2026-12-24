@@ -100,6 +100,32 @@ def test_other_failures_are_not_called_quota():
     assert caught.value.code == "model_unavailable"
 
 
+@pytest.mark.parametrize("groq", [{"status_code": 503}, {"status_code": 200, "text": "<html>"}])
+def test_quota_is_reported_when_the_fallback_fails_in_another_way(groq):
+    def answer(request):
+        if "google" in request.url.host:
+            return httpx2.Response(429, headers={"retry-after": "12"})
+        return httpx2.Response(**groq)
+
+    with pytest.raises(llm.ModelError) as caught:
+        ask(answer)
+    assert (caught.value.code, caught.value.retry_after) == ("quota", 12)
+
+
+def test_quota_is_reported_when_the_fallback_fails_in_a_later_step():
+    groq = [httpx2.Response(200, json=ANSWER), httpx2.Response(503)]
+
+    def answer(request):
+        if "google" in request.url.host:
+            return httpx2.Response(429, headers={"retry-after": "12"})
+        return groq.pop(0)
+
+    with pytest.raises(llm.ModelError) as caught:
+        ask(answer, times=2)
+    assert (caught.value.code, caught.value.retry_after) == ("quota", 12)
+    assert groq == []
+
+
 def test_a_broken_tool_call_is_tried_once_more(monkeypatch):
     # Groq answers 400 when its model writes a tool call that is not valid.
     monkeypatch.delenv("GEMINI_API_KEY")

@@ -83,6 +83,7 @@ class Model:
     def __init__(self, providers: list[Provider], transport=None):
         self.providers = providers
         self.transport = transport  # for tests
+        self.quota: ModelError | None = None  # the last 429 of this turn
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> Reply:
         while True:
@@ -95,8 +96,11 @@ class Model:
                 except (ValueError, LookupError, TypeError, AttributeError):
                     status = "unreadable answer"
             print(f"model {provider.model} failed: {status}")  # the body could hold user text
+            if status == 429:
+                self.quota = _quota_error(response)
             if len(self.providers) == 1:
-                raise _error_for(response)
+                # Quota first, even if it was the other provider's: the user can wait for that.
+                raise self.quota or ModelError("model_unavailable")
             self.providers = self.providers[1:]
 
     async def _post(self, provider, messages, tools) -> httpx2.Response | None:
@@ -121,9 +125,7 @@ class Model:
                 return None
 
 
-def _error_for(response: httpx2.Response | None) -> ModelError:
-    if response is None or response.status_code != 429:
-        return ModelError("model_unavailable")
+def _quota_error(response: httpx2.Response) -> ModelError:
     seconds = response.headers.get("retry-after", "")
     return ModelError("quota", int(float(seconds)) if seconds.replace(".", "", 1).isdigit() else None)
 

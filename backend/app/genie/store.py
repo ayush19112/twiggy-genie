@@ -28,6 +28,7 @@ class Pending:
     confirmation_id: str | None = None  # only for "place"
     agreed_over_budget: bool = False
     items: list = field(default_factory=list)  # what the user saw
+    address: str = ""  # and where it would go
     message_id: int = 0  # the user message it came from; a newer one closes the question
     pending_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
 

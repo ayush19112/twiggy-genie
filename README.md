@@ -129,6 +129,21 @@ first; running the tests puts them there.
 uv run --env-file .env python -m tests.dev_server
 ```
 
+## Deploy
+
+One Vercel project, from the root of the repo. `vercel.json` describes both services.
+
+1. In the project's environment variables, set `DATABASE_URL` (the pooled string) and at least one
+   model key, `GEMINI_API_KEY` or `GROQ_API_KEY`.
+2. Keep Vercel's system environment variables exposed (a project setting). The code reads
+   `VERCEL_URL`, `VERCEL_BRANCH_URL`, `VERCEL_PROJECT_PRODUCTION_URL` and `VERCEL_ENV` from them: they
+   give the hosts that `/mcp` answers on, and the address where Genie calls `/mcp`. Without them, `/mcp`
+   answers 421 and Genie cannot reach its tools.
+3. Fill the database from your own machine, with the `app.seed` command above. It cannot run on
+   Vercel, because `data/` is not uploaded (`.vercelignore`).
+4. Only for a custom domain: add it to `MCP_ALLOWED_HOSTS` (without `https://`), and set
+   `GENIE_MCP_URL` to `https://<domain>/mcp`.
+
 ## Tests
 
 ```bash
@@ -136,8 +151,8 @@ cd backend
 uv run pytest
 ```
 
-The last full run of the app's tests, on 2026-12-24, had 529 passed and took 20 minutes, mostly waiting
-for a distant database. The 59 tests of the eval script came later; they pass and take about a second.
+The last full run, on 2026-12-24, had 612 passed and took 27 minutes, mostly waiting for a distant
+database.
 Tests that need the database are skipped if `TEST_DATABASE_URL` is not set. There are no automated
 tests for the frontend.
 
@@ -176,7 +191,8 @@ expects a confirmation. It writes `evals/results/run.json` (with the whole conve
 **Safety**
 - With an external MCP client, the server cannot know if a person said yes. The client's model could
   preview and place an order by itself. The server only makes sure that a fresh preview of exactly
-  that cart came first. Genie does wait for the user's own yes.
+  that cart came first. That model can also raise the budget by sending a higher `max_total`. Genie does
+  wait for the user's own yes, and takes a cap only from the user's words.
 - Only the seven allergens in the dataset can be filtered. For any other, Genie should say that it
   cannot check. The tags are the dataset's own.
 - Genie reads allergies and limits from the message with fixed patterns, for English and a few Hindi
@@ -191,9 +207,11 @@ expects a confirmation. It writes `evals/results/run.json` (with the whole conve
   assumption. Every user is placed at the centre of their city, whatever address they give.
 - Opening hours are shown but not enforced. Restaurants marked closed take no orders.
 - One restaurant for each cart. An order's progress is computed from the clock; it is a simulation.
-- Every word of a search must match the dish, the restaurant or the cuisine, but not all in the same
-  one. So "chicken biryani" in Delhi, which has none, finds a chicken roll at "Biryani Express 93".
-  In Hyderabad, which has it, other chicken dishes of biryani restaurants are found too.
+- All words of a search must be in one name: the dish, the restaurant or the cuisine. "Dosa at Chaat
+  Hub" finds nothing; search for the restaurant and read its menu.
+- Dish names win. Only if no dish in the city has the name are restaurants and cuisines searched. So
+  "biryani" in Delhi, which has none, finds the snacks of "Biryani Express 93".
+- Words are compared as pieces of text: "Dosa Co" without its number finds "Masala Dosa (Combo)".
 
 **Accounts and load**
 - Tokens do not expire. Logging out ends the web session, but an MCP token cannot be revoked.

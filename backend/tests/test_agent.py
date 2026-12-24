@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx2
 import pytest
 
-from app import auth
+from app import auth, commerce
 from app.db import connect
 from app.genie import agent, confirm, llm, mcp_client, store
 from app.genie.agent import MAX_STEPS
@@ -231,6 +231,7 @@ def test_yes_to_a_shown_preview_places_the_order(genie):
     [order] = second.all("order_status")
     assert (order["order_status"], order["total"]) == ("PLACED", 343)
     assert second.all("cart")[-1]["items"] == []
+    assert "cleared" in second.text and "profile" in second.text
     assert len(chat.orders()) == 1
     # A second yes finds nothing waiting, and goes to the model.
     chat.say("yes", "Your order is on its way.")
@@ -299,6 +300,26 @@ def test_above_2000_needs_two_yeses(genie):
     assert "₹2,058" in second.text and "sure" in second.text
     assert chat.orders() == []
     assert chat.say("yes").all("order_status")[0]["total"] == 2058
+
+
+def test_the_second_yes_is_only_for_the_address_that_was_shown(genie):
+    chat = genie()
+    chat.say("six dosas", [SIX, PREVIEW])
+    chat.say("yes")
+    # The address changes, and another client previews with it, so the server knows that cart.
+    profile = chat.http.get("/api/profile", headers=chat.headers).json()
+    profile["address"] = "2 New Street"
+    chat.http.put("/api/profile", json=profile, headers=chat.headers)
+    token = chat.headers["Authorization"].removeprefix("Bearer ")
+    with connect("TEST_DATABASE_URL") as conn:
+        seen = commerce.preview_order(conn, auth.user_for_token(conn, token))
+    assert seen.status == "needs_high_value_confirmation"
+
+    turn = chat.say("yes")
+    assert chat.orders() == [] and "address changed" in turn.text
+    [card] = turn.all("preview")
+    assert (card["ask"], card["address"]) == ("place", "2 New Street")
+    assert chat.say("yes").all("order_status")[0]["address"] == "2 New Street"
 
 
 def test_no_at_the_second_question_drops_it(genie):
@@ -450,8 +471,33 @@ def test_cancel_only_when_the_user_says_so(genie):
     turn = chat.say("where is it?", [cancel, ("track_order", {})], "It is placed.")
     assert turn.all("tool_result")[0]["status"] == "not_available"
     assert turn.all("order_status")[-1]["order_status"] == "PLACED"
+    turn = chat.say("do not cancel my order", [cancel], "It stays.")
+    assert turn.all("tool_result")[0]["status"] == "not_available"
     turn = chat.say("cancel my order", [cancel], "Cancelled.")
     assert turn.all("order_status")[-1]["order_status"] == "CANCELLED"
+
+
+@pytest.mark.parametrize(
+    "text, asks",
+    [
+        ("cancel my order", True),
+        ("I don't want it, cancel it", True),
+        ("it has not arrived cancel it", True),
+        ("can't you cancel it?", True),
+        ("don't cancel order 5, cancel order 6", True),
+        ("where is it?", False),
+        ("don't cancel my order", False),
+        ("Don’t cancel it", False),
+        ("dont cancel", False),
+        ("please do not cancel", False),
+        ("I do not want to cancel my order", False),
+        ("never cancel it", False),
+        ("I don't want my order cancelled", False),
+        ("no need to cancel", False),
+    ],
+)
+def test_asks_to_cancel(text, asks):
+    assert agent._asks_to_cancel(text) is asks
 
 
 def test_the_context_has_the_cart_the_last_orders_and_the_dishes_seen(genie, model):

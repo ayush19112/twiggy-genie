@@ -107,7 +107,8 @@ def test_search_filters(conn, new_user):
     for filters, expected in [
         ({"cuisine": "south indian"}, {"DOSA"}),
         ({"query": "dessert"}, {"CHIKKI"}),
-        ({"query": "alpha chicken"}, {"CHICKEN"}),
+        ({"query": "alpha kitchen"}, {"PANEER", "DAL", "CHICKEN", "CHIKKI"}),
+        ({"query": "alpha chicken"}, set()),  # not all in one field
         ({"veg_only": True, "min_rating": 4.5}, {"PANEER", "DAL", "CHIKKI", "THALI"}),
         ({"max_price": 100}, {"DAL", "CHIKKI"}),
         ({"min_spice": 3}, {"CHICKEN"}),
@@ -125,6 +126,31 @@ def test_search_filters(conn, new_user):
         "contains peanut": 1,
         "not allowed on a jain diet": 1,
     }
+
+
+def test_dish_names_win_over_restaurant_names_and_cuisines(conn, new_user):
+    conn.execute("UPDATE restaurants SET name = 'Dosa Corner' WHERE id = 'T1'")
+    user = new_user()
+    assert found(commerce.search(conn, user, query="dosa")) == {"DOSA"}
+    assert found(commerce.search(conn, user, query="dosa corner")) == {
+        "PANEER", "DAL", "CHICKEN", "CHIKKI"
+    }
+
+
+def test_a_blocked_dish_is_not_replaced_by_a_restaurant_with_that_name(conn, new_user):
+    conn.execute("UPDATE restaurants SET name = 'Chikki Corner' WHERE id = 'T2'")
+    result = commerce.search(conn, new_user(allergens=["peanut"]), query="chikki")
+    assert found(result) == set()
+    assert result.excluded == {"contains peanut": 1}
+    assert "query" not in result.message  # the words were fine
+
+
+def test_an_empty_search_says_which_words_are_filters(conn, new_user):
+    user = new_user()
+    message = commerce.search(conn, user, query="spicy vegetarian dal").message
+    for part in ("spicy", "vegetarian", "diet", "min_spice", "exclude_allergens"):
+        assert part in message
+    assert "min_spice" not in commerce.search(conn, user, query="sushi").message
 
 
 def test_search_limits_and_counts_the_rest(conn, test_database):

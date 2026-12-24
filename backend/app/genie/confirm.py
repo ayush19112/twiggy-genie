@@ -62,7 +62,7 @@ async def ask(turn: Turn, out: Out, preview: dict, said_yes: bool = False) -> bo
     """Show the preview and ask its question, which ends the turn. False if the preview was
     refused, so there is nothing to ask.
 
-    said_yes: the user has just said yes to this same cart.
+    said_yes: the user has just said yes to this same cart and address.
     """
     if preview["status"] not in ASKABLE:
         return False
@@ -94,6 +94,7 @@ async def ask(turn: Turn, out: Out, preview: dict, said_yes: bool = False) -> bo
         confirmation_id=preview["confirmation_id"],
         agreed_over_budget=said_yes and kind == "high_value" and _is_over_limit(preview),
         items=preview["items"],
+        address=preview["address"],
     )
     if not await asyncio.to_thread(store.save_pending, turn, pending):
         out.say(NEWER_MESSAGE)
@@ -119,14 +120,14 @@ async def answer_yes(turn: Turn, tools: Tools, out: Out, pending: Pending) -> No
         allow_over_budget=pending.ask == "over_budget" or pending.agreed_over_budget,
         acknowledge_high_value=pending.ask == "high_value",
     )
-    # The yes was for the cart the user saw. If it is another one now, it does not count.
-    same_cart = preview.get("items") == pending.items
-    if pending.ask == "high_value" and preview["status"] == "ok" and same_cart:
+    # The yes was for the cart and address the user saw. If either is new, it does not count.
+    same_order = (preview.get("items"), preview.get("address")) == (pending.items, pending.address)
+    if pending.ask == "high_value" and preview["status"] == "ok" and same_order:
         await _place(turn, tools, out, preview["confirmation_id"])
         return
-    if not same_cart:
-        out.say("Your cart changed after I showed it to you. This is how it looks now.")
-    if not await ask(turn, out, preview, said_yes=same_cart):
+    if not same_order:
+        out.say("Your cart or address changed after I showed you the order. This is how it looks now.")
+    if not await ask(turn, out, preview, said_yes=same_order):
         out.say(f"I have not placed the order: {preview['message']}.")
 
 
@@ -151,7 +152,8 @@ async def _place(turn: Turn, tools: Tools, out: Out, confirmation_id: str) -> No
         out.say(
             f"Done. Order #{order['order_id']} from {order['restaurant_name']} is placed: "
             f"₹{order['total']:,}, about {order['eta_minutes']} minutes. You can cancel it until "
-            "the restaurant starts preparing it."
+            "the restaurant starts preparing it. The limits you told me in this chat, allergies "
+            "too, are now cleared. Put a lasting allergy in your profile."
         )
     elif result["status"] in ASK_AGAIN:
         out.say(ASK_AGAIN[result["status"]])
