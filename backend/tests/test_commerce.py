@@ -151,7 +151,13 @@ def test_menu_marks_blocked_dishes_and_hides_the_description(conn, new_user):
     assert [dish.id for dish in menu.dishes if dish.allowed] == ["DAL"]
     assert INJECTION not in menu.model_dump_json()
     assert commerce.menu(conn, user, "nope").status == "not_found"
-    assert commerce.menu(conn, user, "R001").status == "wrong_city"
+
+
+def test_menu_of_another_city_is_shown_but_nothing_is_allowed(conn, new_user):
+    menu = commerce.menu(conn, new_user(), "R001")
+    assert (menu.status, menu.restaurant.id, len(menu.dishes)) == ("ok", "R001", 25)
+    assert menu.message == f"{menu.restaurant.name} does not deliver to {CITY}"
+    assert {(dish.allowed, dish.blocked_reason) for dish in menu.dishes} == {(False, menu.message)}
 
 
 def test_menu_allows_only_what_could_be_ordered(conn, new_user):

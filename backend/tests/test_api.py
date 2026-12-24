@@ -1,5 +1,6 @@
 """The REST routes, over HTTP."""
 
+import json
 import uuid
 
 import httpx2
@@ -97,6 +98,46 @@ def test_eval_token_contract(http):
     assert http.get("/api/profile", headers=eval_headers(http)).json()["budget"] is None
     for bad in ({"diet": "vegan"}, {"allergens": ["nuts"]}, {"city": "Atlantis"}, {"budget": 0}):
         assert http.post("/api/eval/token", json={**EVAL, **bad}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("sent", "saved"),
+    [
+        ({"city": " bengaluru "}, {"city": "Bengaluru"}),
+        ({"city": "MUMBAI"}, {"city": "Mumbai"}),
+        ({"diet": "Jain"}, {"diet": "jain"}),
+        ({"allergens": None}, {"allergens": []}),
+    ],
+    ids=str,
+)
+def test_eval_token_is_lenient_about_case_and_null(http, sent, saved):
+    profile = http.get("/api/profile", headers=eval_headers(http, **sent)).json()
+    assert saved.items() <= profile.items()
+
+
+def test_validation_errors_do_not_echo_what_was_sent(http):
+    for body in (
+        {**account(), "password": ["my secret"]},
+        {**account(), "password": "my secret", "diet": "vegan"},
+        {"password": "my secret"},  # pydantic's "input" would be the whole body
+    ):
+        response = http.post("/api/auth/signup", json=body)
+        assert response.status_code == 422
+        assert "my secret" not in response.text
+        assert all(error.keys() == {"loc", "msg"} for error in response.json()["detail"])
+    # A lone surrogate is valid JSON but cannot be written back as UTF-8.
+    for field in ("city", "diet"):
+        body = json.dumps({**EVAL, field: "\ud800"})
+        headers = {"Content-Type": "application/json"}
+        assert http.post("/api/eval/token", content=body, headers=headers).status_code == 422
+
+
+def test_logout_removes_the_cookie_only_if_it_was_sent(http):
+    cookie = cookie_header(http.post("/api/auth/signup", json=account()))
+    bearer = eval_headers(http)
+    assert "set-cookie" not in http.post("/api/auth/logout", headers=bearer).headers
+    assert http.get("/api/profile", headers=bearer).status_code == 401
+    assert COOKIE in http.post("/api/auth/logout", headers=cookie).headers["set-cookie"]
 
 
 @pytest.mark.parametrize(

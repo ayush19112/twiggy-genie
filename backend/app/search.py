@@ -94,8 +94,16 @@ def search(
     )
 
 
+def _wrong_city(cart: Cart, restaurant: Restaurant) -> str | None:
+    if restaurant.city == cart.user.city:
+        return None
+    return f"{restaurant.name} does not deliver to {cart.user.city}"
+
+
 def _why_not(cart: Cart, restaurant: Restaurant, dish: Dish) -> str | None:
     """Why this dish, ordered alone, would be refused, or None."""
+    if wrong_city := _wrong_city(cart, restaurant):
+        return wrong_city
     if not restaurant.is_open:
         return "restaurant is closed"
     if too_slow(cart.eta_for(restaurant, [dish]), cart.rules):
@@ -144,21 +152,22 @@ def menu(
         ).fetchall()
         if not rows:
             raise Refused("not_found", "no restaurant has that id")
-        restaurant = restaurant_from(rows[0])
-        if restaurant.city != cart.user.city:
-            raise Refused("wrong_city", f"{restaurant.name} does not deliver to {cart.user.city}")
     except Refused as refusal:
         return MenuResult(
             status=refusal.status, message=refusal.message, active_restrictions=active(cart)
         )
 
+    restaurant = restaurant_from(rows[0])
     dishes = []
     for dish in map(dish_from, rows):
         reason = _why_not(cart, restaurant, dish)
         fields = _dish_fields(cart, restaurant, dish)
         dishes.append(MenuDish(**fields, allowed=reason is None, blocked_reason=reason))
+    message = _wrong_city(cart, restaurant) or ""
+    if not message and not restaurant.is_open:
+        message = f"{restaurant.name} is closed: it takes no orders"
     return MenuResult(
-        message="" if restaurant.is_open else f"{restaurant.name} is closed: it takes no orders",
+        message=message,
         active_restrictions=active(cart),
         restaurant=restaurant_info(restaurant),
         dishes=dishes,

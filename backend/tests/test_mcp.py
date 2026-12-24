@@ -177,6 +177,26 @@ def test_bad_arguments_are_an_error_that_explains(server, tool, arguments, says)
     assert says in result.content[0].text
 
 
+def test_null_for_an_optional_boolean_means_false(server):
+    async def use(client):
+        await call(client, "search_restaurants", query="dosa", veg_only=None)
+        await call(client, "add_to_cart", dish_id="D0001", replace_cart=None, max_total=1)
+        flags = {"allow_over_budget": None, "acknowledge_high_value": None}
+        return [(await call(client, "preview_order", **flags))["status"] for _ in "12"]
+
+    assert with_client(server, eval_token(server), use) == ["over_budget", "over_budget"]
+
+
+def test_max_price_names_the_tools_that_take_max_total(server):
+    async def use(client):
+        return {tool.name: tool.input_schema for tool in (await client.list_tools()).tools}
+
+    schemas = with_client(server, eval_token(server), use)
+    search = schemas["search_restaurants"]["properties"]
+    assert "max_total" not in search
+    assert "max_total in add_to_cart or preview_order" in search["max_price"]["description"]
+
+
 def test_users_do_not_see_each_other(server):
     async def order(client):
         await call(client, "add_to_cart", dish_id="D0001")

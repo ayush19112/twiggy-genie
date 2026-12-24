@@ -168,6 +168,11 @@ def create_eval_user(
     budget: int | None = None,
 ) -> str:
     """Make a fresh user at the city centre and return their token."""
+    # "bengaluru" becomes "Bengaluru". An unknown city is left as it is, and refused below.
+    known = conn.execute(
+        "SELECT city FROM restaurants WHERE lower(city) = lower(%s) LIMIT 1", [city]
+    ).fetchone()
+    city = known["city"] if known else city
     profile = Profile(
         city=city,
         address=f"City centre, {city}",

@@ -5,7 +5,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from app.api import router
 from app.mcp_server import mcp, mcp_app
@@ -19,6 +21,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Twiggy Genie", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+def bad_request(_: Request, error: RequestValidationError) -> JSONResponse:
+    """Say where and what, but not the input, as FastAPI does by default: it can hold a password,
+    or text that cannot be written as UTF-8."""
+    detail = [{"loc": problem["loc"], "msg": problem["msg"]} for problem in error.errors()]
+    return JSONResponse({"detail": detail}, 422)
 
 
 @app.get("/api/health")

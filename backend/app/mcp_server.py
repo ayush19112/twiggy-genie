@@ -13,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from app import auth, commerce
 from app.auth import MAX_BUDGET
@@ -84,6 +84,8 @@ WRITES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_worl
 # Clients may use this hint to ask the user before the call.
 COMMITS = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
 
+# Some clients send null for an argument they leave out. bool(None) is False.
+Flag = Annotated[bool | None, AfterValidator(bool)]
 ExcludeAllergens = Annotated[
     list[Allergen] | None,
     Field(description="Allergens to avoid. Remembered. A nut allergy is peanut and tree_nut."),
@@ -119,14 +121,18 @@ def search_restaurants(
         ),
     ] = None,
     veg_only: Annotated[
-        bool, Field(description="For this search only. For a vegetarian user, set diet instead.")
+        Flag, Field(description="For this search only. For a vegetarian user, set diet instead.")
     ] = False,
     min_rating: Annotated[
         float | None, Field(ge=0, le=5, description="Lowest restaurant rating.")
     ] = None,
     max_price: Annotated[
         int | None,
-        Field(ge=0, description="Highest price of one dish. For the whole order use max_total."),
+        Field(
+            ge=0,
+            description="Highest price of one dish. The cap for the whole order is "
+            "max_total in add_to_cart or preview_order.",
+        ),
     ] = None,
     min_spice: Annotated[
         int | None, Field(ge=0, le=5, description="0 is not spicy, 5 is the hottest.")
@@ -178,7 +184,7 @@ def add_to_cart(
         Field(description="add: this many more. set: exactly this many; 0 removes the dish."),
     ] = "add",
     replace_cart: Annotated[
-        bool,
+        Flag,
         Field(description="Drop the other restaurant's dishes. Only after the user agrees."),
     ] = False,
     max_total: MaxTotal = None,
@@ -215,11 +221,11 @@ def preview_order(
     max_total: MaxTotal = None,
     max_eta_minutes: MaxEta = None,
     allow_over_budget: Annotated[
-        bool,
+        Flag,
         Field(description="Only after status over_budget, and the user agreed to go over it."),
     ] = False,
     acknowledge_high_value: Annotated[
-        bool,
+        Flag,
         Field(
             description="Only after status needs_high_value_confirmation, and the user said yes "
             "to that amount."

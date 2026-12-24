@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 import psycopg
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, BeforeValidator, StringConstraints
 
 from app import auth, commerce
 from app.db import connect
@@ -32,14 +32,20 @@ Text = Annotated[
 
 
 class EvalUser(BaseModel):
-    diet: Diet
-    allergens: list[Allergen]
+    """Lenient about case and null, because we do not control the tests that send it."""
+
+    diet: Annotated[Diet, BeforeValidator(lambda v: v.strip().lower() if type(v) is str else v)]
+    allergens: Annotated[list[Allergen], BeforeValidator(lambda v: [] if v is None else v)]
     city: Text
     budget: int | None = None
 
 
-class ProfileData(EvalUser):
+class ProfileData(BaseModel):
+    city: Text
     address: Text
+    diet: Diet
+    allergens: list[Allergen]
+    budget: int | None = None
 
 
 class Credentials(BaseModel):
@@ -138,7 +144,8 @@ def login(body: Credentials, response: Response) -> ProfileData:
 def logout(request: Request, response: Response) -> None:
     with connect() as conn:
         auth.delete_token(conn, read_token(request))
-    response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="lax")
+    if COOKIE in request.cookies:
+        response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="lax")
 
 
 @router.post("/auth/mcp-token")
