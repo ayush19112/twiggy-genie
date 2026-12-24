@@ -1,5 +1,6 @@
 -- Safe to run again: existing tables are left as they are (so a changed column needs a migration).
 -- Every table that belongs to a user has user_id, and every query on it must filter by user_id.
+-- A child row points at its parent by (id, user_id), so the two can never belong to different users.
 
 -- Dataset. The ids are the dataset's own: R001, D0001.
 
@@ -92,7 +93,8 @@ CREATE TABLE IF NOT EXISTS confirmations (
     created_at      timestamptz NOT NULL DEFAULT now(),
     expires_at      timestamptz NOT NULL,
     used_at         timestamptz,
-    voided_at       timestamptz  -- set by a newer preview or any cart change
+    voided_at       timestamptz,  -- set by a newer preview or any cart change
+    UNIQUE (id, user_id)
 );
 -- At most one live confirmation per user.
 CREATE UNIQUE INDEX IF NOT EXISTS confirmations_one_live ON confirmations (user_id)
@@ -101,24 +103,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS confirmations_one_live ON confirmations (user_
 CREATE TABLE IF NOT EXISTS orders (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id         bigint NOT NULL REFERENCES users,
-    confirmation_id text NOT NULL UNIQUE REFERENCES confirmations,  -- one yes, one order
+    confirmation_id text NOT NULL UNIQUE,  -- one yes, one order
     restaurant_id   text NOT NULL REFERENCES restaurants,
     address         text NOT NULL,
     total           integer NOT NULL,
     eta_minutes     integer NOT NULL,
     placed_at       timestamptz NOT NULL DEFAULT now(),
-    cancelled_at    timestamptz  -- the other statuses are computed from placed_at
+    cancelled_at    timestamptz,  -- the other statuses are computed from placed_at
+    UNIQUE (id, user_id),
+    FOREIGN KEY (confirmation_id, user_id) REFERENCES confirmations (id, user_id)
 );
 CREATE INDEX IF NOT EXISTS orders_user ON orders (user_id);
 
 CREATE TABLE IF NOT EXISTS order_items (
-    order_id bigint NOT NULL REFERENCES orders,
-    user_id  bigint NOT NULL REFERENCES users,
+    order_id bigint NOT NULL,
+    user_id  bigint NOT NULL,
     dish_id  text NOT NULL REFERENCES dishes,
     name     text NOT NULL,     -- name and price as they were when ordered
     price    integer NOT NULL,  -- for one
     quantity integer NOT NULL CHECK (quantity > 0),
-    PRIMARY KEY (order_id, dish_id)
+    PRIMARY KEY (order_id, dish_id),
+    FOREIGN KEY (order_id, user_id) REFERENCES orders (id, user_id)
 );
 
 -- Genie chat
@@ -126,16 +131,19 @@ CREATE TABLE IF NOT EXISTS order_items (
 CREATE TABLE IF NOT EXISTS chats (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id    bigint NOT NULL REFERENCES users,
-    pending_confirmation_id text REFERENCES confirmations,  -- waiting for the user's yes
-    created_at timestamptz NOT NULL DEFAULT now()
+    pending_confirmation_id text,  -- waiting for the user's yes; null: nothing is
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (id, user_id),
+    FOREIGN KEY (pending_confirmation_id, user_id) REFERENCES confirmations (id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS messages (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- also the order in the chat
-    chat_id    bigint NOT NULL REFERENCES chats,
-    user_id    bigint NOT NULL REFERENCES users,
+    chat_id    bigint NOT NULL,
+    user_id    bigint NOT NULL,
     role       text NOT NULL,
     content    jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (chat_id, user_id) REFERENCES chats (id, user_id)
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat_id);

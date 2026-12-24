@@ -15,6 +15,8 @@ import psycopg
 from app.models import User
 from app.policy import Restrictions
 
+MAX_BUDGET = 1_000_000  # rupees; well inside the database's integer column
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -58,8 +60,8 @@ def _clean_email(email: str) -> str:
 def create_user(conn: psycopg.Connection, profile: Profile) -> int:
     # Restrictions raises ValueError for an unknown diet or allergen.
     rules = Restrictions(profile.diet, frozenset(profile.allergens), profile.budget, None)
-    if profile.budget is not None and profile.budget <= 0:
-        raise ValueError("budget must be more than 0")
+    if profile.budget is not None and not 1 <= profile.budget <= MAX_BUDGET:
+        raise ValueError(f"budget must be from 1 to {MAX_BUDGET}")
 
     # We do not geocode, so every user is placed at the centre of their city.
     centre = conn.execute(

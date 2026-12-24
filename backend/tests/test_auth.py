@@ -57,6 +57,12 @@ def test_eval_user_is_at_the_city_centre_with_no_budget(conn):
     assert (user.lat, user.lng) == pytest.approx((centre["lat"], centre["lng"]))
 
 
+def test_same_eval_call_twice_makes_two_users(conn):
+    first, second = (auth.create_eval_user(conn, "veg", ["soy"], "Pune", 300) for _ in range(2))
+    assert first != second
+    assert auth.user_for_token(conn, first).id != auth.user_for_token(conn, second).id
+
+
 @pytest.mark.parametrize(
     ("diet", "allergens", "city", "budget", "message"),
     [
@@ -64,6 +70,8 @@ def test_eval_user_is_at_the_city_centre_with_no_budget(conn):
         ("veg", ["sesame"], "Pune", None, "unknown allergens: sesame"),
         ("veg", [], "Atlantis", None, "unknown city"),
         ("veg", [], "Pune", 0, "budget"),
+        ("veg", [], "Pune", 1_000_001, "budget"),
+        ("veg", [], "Pune", 2**31, "budget"),
     ],
 )
 def test_bad_profile_is_rejected(conn, diet, allergens, city, budget, message):
