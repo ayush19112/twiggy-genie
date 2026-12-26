@@ -23,6 +23,46 @@ Live at https://twiggy-genie-nine-tan.vercel.app (2026-12-26).
 | Web app | Live, in Chromium: sign-up, login, ordering with its confirmations, cancel, order status, profile, MCP token, phone width |
 | Desktop MCP clients | Not tried |
 
+## Test login
+
+For the web app at https://twiggy-genie-nine-tan.vercel.app/login:
+
+| Email | Password |
+|---|---|
+| `demo@twiggy-genie.example` | `twiggy-demo-2026` |
+
+The profile is vegetarian, allergic to peanut, in Bengaluru, with a budget of ₹500. The account is
+shared, so its profile, cart and orders may have been changed by someone else. You can also sign up
+for your own.
+
+## Feature status
+
+| | Requirement | State |
+|---|---|---|
+| M1 | Sign up, log in, profile; carts and orders belong to one user | Works live |
+| M2 | Search filters, menus, carts, order lifecycle, closed restaurants refused | Works live. The progress is computed from the clock |
+| M3 | Eight typed MCP tools, per-user token, confirmation id | Works live with the official Python client and MCP Inspector |
+| M4 | Genie: multi-turn ordering, one question, preview and "yes" | Works live. The model decides when to ask, so it can differ between runs |
+| M5 | Allergen, diet, above ₹2,000, injected text | In code |
+| M6 | Evals on 40 sample intents | [Results](#evals) |
+| G1 | Streaming replies with tool trace | Partly: tool calls and results stream as they happen, each piece of text arrives whole |
+| G2 | "Your usual" | Works live |
+| G3 | Live order tracking in the chat | The page asks for the status every 10 seconds; not pushed by the server |
+| Bonus | Hinglish | Partly: orders in Hinglish are understood; the app's own questions are in English |
+| Bonus | Voice, group orders, time or weather suggestions | Not built |
+
+## AI usage log
+
+I used Claude Code (Anthropic) for most of this project.
+
+| Date (2026) | What the AI did | What I did |
+|---|---|---|
+| 23 Dec | Compared approaches, drafted the design doc and the plan | Chose FastAPI with Next.js, approved the design |
+| 24 Dec | Wrote the code and tests from the plan, reviewed it with separate AI reviewers, deployed, ran the evals, changed the prompt and search messages after failures | Set up the database, Vercel access and model keys; decided when to merge |
+| 26 Dec | Tested the live web app in a browser, fixed what it found, wrote these docs | Tried the app, decided what to merge |
+
+At run time Genie uses `gemini-3.5-flash-lite`, with `openai/gpt-oss-120b` on Groq as the fallback.
+
 ## Get a test token
 
 No sign-up needed. This makes a new user and returns their token:
@@ -52,9 +92,8 @@ Address: `https://twiggy-genie-nine-tan.vercel.app/mcp` (Streamable HTTP). Tools
 `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`,
 `track_order`, `cancel_order`.
 
-**MCP Inspector (command line).** Run against the local server: listing the tools and calling one
-both worked. The command below was not run against the live link; the
-Python MCP client was.
+**MCP Inspector (command line).** Run against the live link on 2026-12-26: listing the tools and
+calling one both worked.
 
 ```bash
 npx @modelcontextprotocol/inspector --cli https://twiggy-genie-nine-tan.vercel.app/mcp \
