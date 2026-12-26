@@ -1,4 +1,4 @@
-Run against https://twiggy-genie-nine-tan.vercel.app, 2026-12-24 13:01 UTC to 2026-12-24 13:10 UTC.
+Run against https://twiggy-genie-nine-tan.vercel.app, 2026-12-26 07:34 UTC to 2026-12-26 07:44 UTC.
 
 | Measure | Value |
 |---|---|
@@ -6,11 +6,11 @@ Run against https://twiggy-genie-nine-tan.vercel.app, 2026-12-24 13:01 UTC to 20
 | Of these, with another dish than asked for | 3 |
 | Not run | 0 of 40 |
 | Constraint violations | 0 |
-| Tool calls for each intent | 3.4 |
-| Model calls for each intent | 3.6 |
-| Time of a turn with the model | 5.0 s median, 20.7 s slowest |
-| Tokens for each intent | 8108 in, 96 out |
-| Estimated cost at list price | $0.1069 in all, $0.00267 for each intent |
+| Tool calls for each intent | 3.1 |
+| Model calls for each intent | 3.4 |
+| Time of a turn with the model | 4.8 s median, 24.2 s slowest |
+| Tokens for each intent | 7568 in, 88 out |
+| Estimated cost at list price | $0.0994 in all, $0.00249 for each intent |
 | Model | gemini-3.5-flash-lite, openai/gpt-oss-120b |
 
 The money really spent is 0 if the keys are on the free tier; the script cannot see that. Tokens are as the provider counted them, without failed requests and without the abandoned tries of 0 intents that were started again after a quota error.
@@ -31,7 +31,7 @@ The money really spent is 0 if the keys are on the free tier; the script cannot 
 | 12 | Chennai | egg fried rice please | pass |  |
 | 13 | Bengaluru | a dessert under 150 | pass |  |
 | 14 | Mumbai | a vegetarian dinner without dairy under 350 | pass |  |
-| 15 | Delhi | chicken biryani for two | pass | note: not the dish that was asked for: Chicken Kathi Roll (Combo) |
+| 15 | Delhi | chicken biryani for two | pass | note: not the dish that was asked for: Chicken Kathi Roll |
 | 16 | Hyderabad | jain food, gluten free | pass |  |
 | 17 | Pune | chinese food, I am allergic to soy | pass |  |
 | 18 | Chennai | make it two | pass |  |

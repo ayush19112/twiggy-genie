@@ -88,7 +88,7 @@ def search(
 
     # The id settles ties, so the same search always gives the same answer.
     best = sorted(found, key=lambda restaurant: (-restaurant.rating, restaurant.id))
-    message = "" if found else f"nothing in {cart.user.city} matches and may be ordered"
+    message = "" if found else empty_message(cart.user.city, excluded)
     if not named and (words := meals.filter_words(query or "")):
         message += (
             f"; leave {', '.join(words)} out of query and use diet, min_spice or "
@@ -101,6 +101,15 @@ def search(
         more_restaurants=max(0, len(best) - MAX_RESTAURANTS),
         excluded=dict(excluded),
     )
+
+
+def empty_message(city: str, excluded: Counter) -> str:
+    """Why a search found nothing. The reasons are in the text so that a model reads them."""
+    message = f"nothing in {city} matches and may be ordered"
+    if excluded:
+        reasons = "; ".join(f"{n} dishes: {reason}" for reason, n in excluded.most_common())
+        message += f" ({reasons})"
+    return message
 
 
 def _matching(

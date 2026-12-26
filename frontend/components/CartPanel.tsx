@@ -65,7 +65,7 @@ export function CartPanel(props: {
 /** The backend sends the profile and the chat's restrictions as one. Those from the chat are
  *  marked here, because only they can be cleared. */
 function Rules({ active, profile }: { active: Restrictions; profile: Profile }) {
-  const fromChat = <em>, from this chat</em>;
+  const fromChat = <em>, from what you asked</em>;
   return (
     <ul className="rules">
       <li>

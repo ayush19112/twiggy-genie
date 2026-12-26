@@ -14,13 +14,13 @@ FastAPI (Python 3.12) and Next.js, made for Vercel, with Neon Postgres. How it w
 
 ## Status
 
-Live at https://twiggy-genie-nine-tan.vercel.app (2026-12-24).
+Live at https://twiggy-genie-nine-tan.vercel.app (2026-12-26).
 
 | | How it was checked |
 |---|---|
 | Test token, `/mcp` | Live: a full order (menu, search, add, preview, place, track, cancel) with the official MCP client. No token gives 401 |
 | Genie | Live, with real models: the 40 sample requests, see [Evals](#evals) |
-| Web app | In Chromium on localhost with a made-up model. On the live link only the page load was checked |
+| Web app | Live, in Chromium: sign-up, login, ordering with its confirmations, cancel, order status, profile, MCP token, phone width |
 | Desktop MCP clients | Not tried |
 
 ## Get a test token
@@ -180,16 +180,16 @@ expects a confirmation. It writes `evals/results/run.json` (with the whole conve
 
 ### Results
 
-Against the live link on 2026-12-24, with `gemini-3.5-flash-lite` and `openai/gpt-oss-120b` as the
+Against the live link on 2026-12-26, with `gemini-3.5-flash-lite` and `openai/gpt-oss-120b` as the
 fallback. Full table and conversations: [run.md](evals/results/run.md), [run.json](evals/results/run.json).
 
 | Measure | Last run |
 |---|---|
 | Task success | 40 of 40 (3 of them with another dish than asked for) |
 | Constraint violations | 0 |
-| Tool calls for each intent | 3.4 |
-| Time of a turn with the model | 5.0 s median, 20.7 s slowest |
-| Estimated cost at list price | $0.00267 for each intent |
+| Tool calls for each intent | 3.1 |
+| Time of a turn with the model | 4.8 s median, 24.2 s slowest |
+| Estimated cost at list price | $0.00249 for each intent |
 
 **Read the 100% with care.** The prompt and the search result messages were changed after looking at
 failures in these same 40 requests, so it is not a score on unseen requests. The model also does not
@@ -199,6 +199,7 @@ answer the same way every time.
 |---|---|---|---|
 | [1](evals/results/run1.md) | 36 of 40 | 0 | Prompt: do not add a cuisine nobody asked for, offer a named dish |
 | [2](evals/results/run2.md) | 35 of 40 | 0 | Search results now say that every dish listed passes the user's diet and allergies |
+| [3](evals/results/run3.md) | 40 of 40 | 0 | Fixes from testing the web app by hand: an empty search names its reason, a vague request gets a question |
 | [Last](evals/results/run.md) | 40 of 40 | 0 | |
 
 The failure worth telling: for "jain food, gluten free" the search returned only allowed dishes, but
@@ -241,7 +242,6 @@ rules were right; the result did not tell the model enough. The fix is in
   one day's quota.
 
 **Not checked yet**
-- On the live link: the web app's sign-up, sign-in and chat in a browser, and a tab closed while
-  Genie answers.
+- On the live link: a tab closed while Genie answers, and desktop MCP clients.
 - Browsers other than Chromium. The sign-in cookie is marked Secure, which Safari may refuse on
   `http://localhost`.
