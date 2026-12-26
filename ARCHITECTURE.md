@@ -138,8 +138,8 @@ client may use to ask the user. Neither is enforced. In Genie it is: its model n
 | Is this message a yes? | code: a short list of whole messages. "Sure" and "ok" are not on it |
 
 The split: where a mistake costs one more message, the prompt decides. Where it could cost an unsafe or
-unwanted order, code does. The prompt rows are what the evals have to measure, and they have not been
-run with a real model yet.
+unwanted order, code does. The prompt rows are what the evals measure, see the
+[README](README.md#evals).
 
 ## Evals
 
